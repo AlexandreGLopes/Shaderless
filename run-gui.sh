@@ -3,8 +3,8 @@ set -e
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Fix Wayland protocol & WebKitGTK DMA-BUF rendering compatibility on NVIDIA
-export GDK_BACKEND=x11
+# Fix WebKitGTK DMA-BUF rendering compatibility on NVIDIA.
+# The window backend (Wayland or X11) is chosen by Shaderless itself; SHADERLESS_WINDOW_BACKEND=x11|wayland overrides it.
 export WEBKIT_DISABLE_DMABUF_RENDERER=1
 
 # GPU driver shader caching optimizations

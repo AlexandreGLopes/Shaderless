@@ -75,7 +75,14 @@ class Program
     private static void RunApp(string[] args)
     {
         // Fix GTK3 / WebKitGTK Wayland & DMA-BUF rendering issues on both NVIDIA and AMD (RADV)
-        SetNativeEnv("GDK_BACKEND", "x11");
+        var (backend, backendReason) = WindowBackend.Choose(
+            Environment.GetEnvironmentVariable("SHADERLESS_WINDOW_BACKEND"),
+            Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"),
+            Environment.GetEnvironmentVariable("XDG_SESSION_TYPE"),
+            WindowBackend.HasNvidia());
+        // for this window only: Steam and games started from here keep the user's own value
+        WindowBackend.SetNativeOnly("GDK_BACKEND", backend);
+        Console.WriteLine($"Window backend: {backend} ({backendReason})");
         SetNativeEnv("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
         SetNativeEnv("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
 
@@ -101,6 +108,7 @@ class Program
         });
 
         var window = new PhotinoWindow()
+            .SetLogVerbosity(0)   // otherwise every message sent to the page is printed
             .SetTitle($"Shaderless v{Shaderless.Core.AppPaths.Version} — Linux Proton Shader Compiler")
             .SetUseOsDefaultSize(false)
             .SetMinSize(900, 600)

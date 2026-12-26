@@ -784,6 +784,7 @@ public class ShaderCompilerCoordinator
         long rateStart = 0;
         int rateStartCount = 0;
         double? rateNow = null;
+        double percentage = 5.0;
 
         try
         {
@@ -819,7 +820,7 @@ public class ShaderCompilerCoordinator
                             rateNow = (processed - rateStartCount) / seconds;
                     }
 
-                    double pct = currentTotal > 0 ? Math.Min(99.0, (double)processed / currentTotal * 100.0) : 0;
+                    percentage = CompilePercentage(percentage, processed, currentTotal);
 
                     string failSuffix = failed > 0 ? $", {failed:N0} failed" : "";
                     string pipeLabel = isIncrementalRun
@@ -851,7 +852,7 @@ public class ShaderCompilerCoordinator
                         GameName: game.Name,
                         ProcessedShaders: processed,
                         TotalShaders: currentTotal,
-                        Percentage: Math.Round(pct, 1),
+                        Percentage: percentage,
                         CurrentAction: actionMsg,
                         IsComplete: false,
                         Failed: ev.Event == "error",
@@ -944,6 +945,12 @@ public class ShaderCompilerCoordinator
             NotApplied: notApplied
         );
     }
+
+    /// <summary>
+    /// Preparation holds 0-5 and compiling 5-99. Never goes back, even when the warmer revises its total or restarts its count.
+    /// </summary>
+    public static double CompilePercentage(double previous, int done, int total) =>
+        total > 0 ? Math.Max(previous, Math.Round(5.0 + Math.Clamp((double)done / total, 0, 1) * 94.0, 1)) : previous;
 
     /// <summary>Exists in a compile folder from the start of a warm until it completes.</summary>
     public const string IncompleteMarker = "shaderless_incomplete";

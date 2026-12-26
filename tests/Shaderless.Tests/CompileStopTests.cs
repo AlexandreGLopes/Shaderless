@@ -228,9 +228,14 @@ public class CompileStopTests
         var cacheBefore = Folder(cache);
         var installBefore = Folder(_game.InstallPath);
 
-        var last = (await Compile()).Last();
+        var steps = await Compile();
+        var last = steps.Last();
 
         Assert.IsFalse(last.Failed, last.CurrentAction);
+        var percentages = steps.Select(s => s.Percentage).ToList();
+        CollectionAssert.AreEqual(percentages.Order().ToList(), percentages, string.Join(' ', percentages));
+        Assert.AreEqual(100.0, percentages[^1]);
+        Assert.IsTrue(percentages.SkipLast(1).All(p => p <= 99), string.Join(' ', percentages));
         Assert.IsTrue(last.NotApplied, last.CurrentAction);
         StringAssert.Contains(last.CurrentAction, "2 new, 1 already in the game's cache, 0 only in the game's");
         CollectionAssert.AreEqual(cacheBefore.ToList(), Folder(cache).ToList());

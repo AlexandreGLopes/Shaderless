@@ -179,7 +179,7 @@ WINEDLLOVERRIDES="d3d12=n,b" %command%
 
 ## Troubleshooting
 
-- **The window doesn't open / is blank (Wayland, AMD or NVIDIA):** start it with `./run-gui.sh` (it sets `GDK_BACKEND=x11` and turns off WebKit's DMA-BUF renderer). Don't launch the binary directly.
+- **The window doesn't open, is blank or stops updating (Wayland, AMD or NVIDIA):** Shaderless picks the window backend by itself: native Wayland on a Wayland session without an NVIDIA GPU, X11 everywhere else. To override it, run `SHADERLESS_WINDOW_BACKEND=x11 ./run-gui.sh` or `SHADERLESS_WINDOW_BACKEND=wayland ./run-gui.sh`. `./run-gui.sh` also turns off WebKit's DMA-BUF renderer.
 - **`webkit2gtk` / `libwebkit2gtk-4.1` not found:** install it (Arch/CachyOS: `webkit2gtk-4.1`, Debian/Ubuntu: `libwebkit2gtk-4.1-0`, Fedora: `webkit2gtk4.1`).
 - **No games listed:** Shaderless reads Steam, Heroic (Epic) and Lutris libraries from both native and Flatpak install folders. Lutris games that run through a launcher other than Epic Games Store or Ubisoft Connect (for example GOG Galaxy) aren't found yet. Run `./run-cli.sh diagnose` to print a full diagnostic report (no personal paths) of every launcher path checked and game found.
 - **Which version am I on / where are crash logs?** The version is shown in the app header, or run `./run-cli.sh --version`. If something crashed, run `./run-cli.sh logs` (or click **📋 Copy Crash Log** in **⚙️ Settings** / **🩺 Diagnose**) and include it in bug reports.

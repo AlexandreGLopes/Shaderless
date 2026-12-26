@@ -251,6 +251,13 @@ Fechar o app em 26/12/2026 deixou o lote do compilador rodando sozinho por minut
 - `Clear All Caches` continua apagando o cache global da Mesa e os da Steam Flatpak; o da Steam nativa fica.
 - Falta conferir com o usuário: `Stop`, fechar a janela durante a compilação e o visual do app.
 
+### 6.7 Janela congelada ao minimizar
+
+- **Sintoma:** ao minimizar e restaurar a janela durante uma compilação, ela deixa de desenhar quadros novos; o app continua trabalhando.
+- **Confirmado:** app real, AMD, GNOME Wayland, WebKitGTK 2.52, com `GDK_BACKEND=x11`. Os mesmos passos com `GDK_BACKEND=wayland` não congelam.
+- **Regra:** `wayland,x11` só em sessão Wayland sem GPU NVIDIA; nos demais casos, `x11`. `SHADERLESS_WINDOW_BACKEND=x11|wayland` força a escolha. O valor vale só para a janela: Steam e jogos abertos pelo Shaderless não o recebem.
+- **Em aberto:** não se sabe o que exatamente dispara o problema no WebKit. Sessões NVIDIA e X11 continuam no modo antigo e ainda podem congelar.
+
 ## 7. Testes
 
 Automatizados, com pastas temporárias e `TestDataDirOverride`:
