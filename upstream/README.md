@@ -20,7 +20,10 @@ The Windows app, its tests, tools and the Windows recorder are left out. The rec
 | File | Change |
 |---|---|
 | `Shaderless.Engine.csproj` | `net10.0-windows` → `net10.0`, renamed to `Shaderless.Engine` |
-| `App/Codecs.cs` | native Oodle only on Windows |
+| `App/Codecs.cs` | native Oodle on Linux too (`liboodle-data-shared.so`, downloaded on demand and pinned by SHA-256), only on CPUs with AVX2 and BMI2; a failed download has its own exception type and is retried at most every 5 minutes |
+| `Carved/EngineReaders.cs` | a missing Oodle library stops the search for a reader instead of letting the next one misread the game |
+| `FromSoft/FromSoftReader.cs` | archive file names matched without regard to case (Linux file systems are case-sensitive) |
+| `Unreal/UnrealReader.cs` | falls back to CUE4Parse's managed Oodle decoder when the native library can't be obtained |
 | `App/KeyFiles.cs` | managed `FileInfo` fallback on Linux instead of `kernel32.dll` (`CreateFileW` / `GetFileInformationByHandleEx`) |
 | `App/ProcessMemory.cs` | `Trim()` no-op on Linux (`kernel32.dll` `SetProcessWorkingSetSize`) |
 | `App/Recordings.cs` | cross-platform file lock on Linux instead of Windows named `Mutex` |

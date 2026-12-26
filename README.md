@@ -9,7 +9,20 @@
 Shaderless is not affiliated with or endorsed by the SCSKiller project. Bugs in this port are ours. Please don't report them to SCSKiller.
 
 > [!WARNING]
-> **Beta.** Compiling is tested on **NVIDIA** only. On **AMD** the app opens and runs (a tester confirmed it), but nobody has confirmed a compile result there yet. [**AMD testers wanted!**](#-amd-testers-wanted)
+> **Beta.** Stutter reduction has only been measured on **NVIDIA**. On **AMD**, compiling works on one tested PC, but [no gain has been measured there yet](#-amd-testers-wanted). **AMD testers wanted!**
+
+> [!CAUTION]
+> **Offline Record opens an EasyAntiCheat game without its anti-cheat. It can get your account banned, and nobody can promise it won't.** It's optional and off unless you start it. Read [Offline Record](#offline-record-easyanticheat-games) before you use it.
+
+## What this version changes
+
+This is a modified version of [cyberps96/Shaderless](https://github.com/cyberps96/Shaderless) v0.3.0-beta (changes made in December 2026). The pre-built release below is the original project's and **doesn't include** these changes: to get them, run this repository from source.
+
+- **[Offline Record](#offline-record-easyanticheat-games)** for two EasyAntiCheat games, *Lords of the Fallen* and *ELDEN RING NIGHTREIGN*
+- **[Separate compiled cache on AMD](#amd-the-compiled-cache-is-kept-apart)**: compare it with the game's, then add, replace or undo
+- *ELDEN RING NIGHTREIGN*'s files can be read on Linux
+- **⏹ Stop** button, and a confirmation before very large re-compiles
+- `./build-native.sh --container`, to rebuild the Windows-side helpers on distributions with an old mingw-w64
 
 <p align="center"><img src="assets/screenshot.png" alt="Shaderless Main Window" width="100%"></p>
 
@@ -37,13 +50,15 @@ uses**, so the game finds them already compiled.
 
 **DirectX 11 games:** Supported for **64-bit** DirectX 11 games across all supported engines (Unreal, Unity, FromSoftware, RE Engine, REDengine, Dagor, Northlight, …). Shaderless extracts every DirectX 11 (SM4/SM5 DXBC) shader directly from the game's files (no recording needed) and compiles them through Proton's DXVK into your GPU driver's Vulkan cache. **Known limit for 32-bit (`x86`) games:** our warmer binary (`shaderless_warm.exe`) is 64-bit (`x86_64`), so on NVIDIA it writes into the 64-bit `libnvidia-glcore.so` subfolder inside `GLCache`, whereas a 32-bit game (such as *A Short Hike*) loads 32-bit `libnvidia-glcore.so` and uses a separate 32-bit subfolder inside `GLCache`.
 
-**AMD (Mesa) and Lutris:** the step that installs the compiled cache where a Lutris game reads it is only done for the NVIDIA cache and the vkd3d-proton cache. Mesa's cache isn't handled yet, so AMD users on Lutris may not see the full effect. We have no AMD machine to test on.
+**AMD (Mesa) and Lutris:** the step that installs the compiled cache where a Lutris game reads it is only done for the NVIDIA cache and the vkd3d-proton cache. Mesa's cache isn't handled yet, so AMD users on Lutris may not see the full effect. Our AMD tests only cover Steam.
 
 If your games don't show up, please [open an issue](../../issues) with the launcher and where the game lives.
 
 ## Install
 
-### Option 1: Pre-built Release (No .NET SDK needed)
+### Option 1: Pre-built Release of the original project (No .NET SDK needed)
+
+This package doesn't include [what this version changes](#what-this-version-changes).
 
 Needs Steam with **Proton** (Heroic / Lutris libraries are partly supported, see [Library support](#library-support)), and WebKitGTK (`webkit2gtk-4.1`) for the window.
 
@@ -90,6 +105,21 @@ exactly what its `.def` lists.
 - **⚙️ Settings:** Open **⚙️ Settings** in the header (or run `./run-cli.sh settings`) to optionally turn on **Record all games automatically** (OFF by default), **Compile automatically after a game closes** (OFF by default), or adjust **Max shader cache size** (10 GB default, up to 500 GB — raises GPU driver cache limits and automatically splits large NVIDIA caches into `<1.85 GB` multi-part files so UE5 games never truncate at 2 GB or evict older shaders).
 - **Stale detection & per-game launch options:** Shaderless forwards shader-affecting launch options from Steam, Heroic, Lutris, and Goverlay `bgmod` (such as `VKD3D_CONFIG`, `VKD3D_DISABLE_EXTENSIONS`, `PROTON_VKD3D_LOWLATENCY`, `DXVK_CONFIG`, `RADV_PERFTEST`) into the compiler so the warmed cache matches how the game runs. After a GPU driver update, Proton update, game patch, or shader-affecting launch-option change, affected caches are marked **Stale** (`driver updated`, `Proton updated`, `game updated`, or `launch options changed`), while runtime-only flags (`MANGOHUD`, `gamemoderun`, `PROTON_ENABLE_NVAPI`, `single_queue`, FPS caps) are ignored.
 - **❓ Guide, update notice & crash log:** Click **❓ Guide** in the header anytime to re-open the workflow overview. On startup, Shaderless checks GitHub Releases in the background to let you know if a newer release is out (no self-updater), and automatically records crash/error details in `~/.local/share/shaderless/crash.log` (accessible from **⚙️ Settings**, **🩺 Diagnose**, or `./run-cli.sh logs`).
+
+### AMD: the compiled cache is kept apart
+
+This applies to games from the native (not Flatpak) **Steam** on a **Mesa** driver. Steam already keeps a shader cache for each game, partly filled with shaders it downloads, so Shaderless never changes it on its own. It compiles into its own folder (`~/.local/share/shaderless/compiled/<appid>/`), and the card then tells you how many shaders are new to the game:
+
+| Button | What it does |
+|---|---|
+| **Add to Game** | Copies only the missing shaders into the game's cache. Nothing is removed. **This is the one to use.** |
+| **Replace** | Swaps the game's cache for the compiled one. You lose the shaders only the game had, so it's disabled when there is nothing new. |
+| **Undo** | Restores the cache from the backup made before the last change. |
+| **Clear Cache** | Deletes only what Shaderless compiled. The game's own cache stays. |
+
+**"Nothing new: the game already has all of these"** means you're done: the game had every compiled shader already. **Your compile has no effect on the game until you click Add to Game.**
+
+From the command line: `cache-compare`, `cache-add`, `cache-replace` and `cache-undo`, each followed by `"<game>"`.
 
 ### Why Record matters more on Linux than on Windows
 
@@ -161,33 +191,77 @@ WINEDLLOVERRIDES="d3d12=n,b" %command%
 > Games with anti-cheat (EasyAntiCheat, BattlEye, …) can ban accounts over unknown files in their folder.
 > Shaderless is careful here, but **we can't guarantee anything on your behalf. Use it at your own risk.**
 
-- **Record mode is refused.** Shaderless looks for anti-cheat files in the game's folder. If it finds one, it will not install the recorder.
-- **Compiling still works.** It shows a notice, then compiles outside the game, in the game's Proton prefix. It does not copy its cache file into the game's folder. *(This part hasn't been tested on a real anti-cheat game yet.)*
+- **Record mode is refused.** Shaderless looks for anti-cheat files in the game's folder. If it finds one, it will not install the recorder. The only exception is [Offline Record](#offline-record-easyanticheat-games), for two games.
+- **Compiling still works.** It shows a notice, then compiles outside the game, in the game's Proton prefix. It does not copy its cache file into the game's folder. We checked this on *Lords of the Fallen* and *ELDEN RING NIGHTREIGN*: Shaderless left no files in either folder.
 - **Detection isn't perfect.** It's based on files in the game's folder, so an unusual anti-cheat could be missed. If in doubt, don't use Record on online games.
-- The Windows SCSKiller handles anti-cheat in more detail (per-game statuses, an opt-in offline mode). Shaderless doesn't have those yet.
+- The Windows SCSKiller handles anti-cheat in more detail (per-game statuses). Shaderless doesn't have that yet.
+
+### Offline Record (EasyAntiCheat games)
+
+> [!CAUTION]
+> **You can be banned for this. Use it at your own risk, with your own account.**
+> The game opens **without EasyAntiCheat** and with a recorder DLL in its folder. The publisher may treat that as tampering, and its terms may forbid it. The steps below lower the risk; **they don't remove it**. Neither Shaderless nor its contributors can prevent or reverse a ban. **If losing the account would hurt, don't use it.**
+
+It's for recording only, so a later compile covers what the game really uses. It isn't a way to play online without anti-cheat: Shaderless is designed to have its files out of the folder before the game opens with EasyAntiCheat again.
+
+**Supported games:** *Lords of the Fallen* (1501750) and *ELDEN RING NIGHTREIGN* (2622380), from the native (not Flatpak) Steam. Other games are refused on purpose.
+
+**Set up once per game**
+
+1. Click **⏺ Offline Record** on the card and copy the launch option it shows.
+2. In Steam, open the game's **Properties → Launch Options** and paste it **before `%command%`**, keeping what you already use. For example:
+   ```
+   gamemoderun "/home/you/.local/share/shaderless/bin/steam-launch.sh" %command%
+   ```
+3. If your launch options already swap the game's executable to skip EasyAntiCheat, remove that part.
+
+**Every session**
+
+1. **Put Steam in offline mode** (Steam menu → Go Offline).
+2. Click **⏺ Offline Record**, confirm the risk and start. Your save is backed up first.
+3. Play for 5–10 minutes, then close the game normally.
+4. **Wait until Shaderless no longer shows the session**, and only then go back online.
+5. Click **🎯 Recorded Only** to compile what you recorded.
+
+To play normally, open the game from Steam **without** clicking Offline Record: it starts with EasyAntiCheat, as always.
+
+**If Shaderless says the session is still pending**, don't open the game and don't remove the script from its launch options. Run `./run-cli.sh offline-status`, then the command it shows. `offline-cleanup <appid>` takes the files out of the game's folder. If that isn't enough, `offline-recover <appid>` shows what it found and changes nothing unless you add `--yes`.
+
+**What we tested:** one session of each game (9 and 5 minutes) on one AMD PC, with Steam offline. EasyAntiCheat didn't start, the recordings were saved, and Shaderless's files were gone from the game folders afterwards. **That shows the cleanup worked; it says nothing about how the publisher or EasyAntiCheat treats your account.**
 
 ## Safety
 
 - **Record mode** adds a few small files next to the game's exe (`d3d12.dll`, `shaderless.ini`, `shaderless.armed`, keys, and the recording and log it produces — plus a companion `dxgi.dll` loader on games that ship NVIDIA Streamline `sl.interposer.dll`). It refuses to replace another mod's `d3d12.dll` or `dxgi.dll`.
 - It only records **which pipelines the game creates**: no input, no network.
 - Clicking **Recording (on)** again removes the recorder and every file it added.
+- **Download:** some games (*ELDEN RING NIGHTREIGN*, many Unreal Engine games) compress their files with Oodle, a proprietary library that Shaderless can't include. The first time it's needed, Shaderless downloads it from the [OodleUE](https://github.com/WorkingRobot/OodleUE) project on GitHub and checks its SHA-256 before loading it. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 - For games **without** anti-cheat, a finished compile also copies a `vkd3d-proton.cache` file next to the game's exe.
 
 ## 🔴 AMD testers wanted
 
-Shaderless switches to AMD mode automatically (Mesa / RADV). The app opens and runs on AMD (a tester confirmed it), but nobody has confirmed a compile result yet. If you have an AMD
-GPU, please try **Record → play → Re-Compile → play** on any DX12 Proton game and
-[open an **AMD test report** issue](../../issues/new?template=amd-test-report.yml). The most useful part is **where the
-shader cache was written** and how big it is. Check:
+Shaderless switches to AMD mode automatically (Mesa / RADV). What we know so far comes from one PC (RADV GFX1200, Mesa 25.2.8, Steam on Zorin OS):
 
+| Game | Compiled with Recorded Only | Already in the game's cache |
+|---|---|---|
+| **Lords of the Fallen** | 26,864 shaders | 26,864 |
+| **ELDEN RING NIGHTREIGN** | 8,253 shaders | 8,253 |
+
+So compiling works, but **it gave these two games nothing new**: their Steam cache already had every shader we compiled. We haven't measured stutter on AMD. In a separate check with a small test program and a copied cache, the driver did use the shaders placed by **Add to Game**.
+
+Reports from other games and GPUs are what we need most. If you have an AMD
+GPU, please try **Record → play → Recorded Only → play** on any DX12 Proton game and
+[open an **AMD test report** issue](../../issues/new?template=amd-test-report.yml). The most useful parts are **the line
+the card shows after compiling** (how many shaders are new) and **where the shader cache was written**. Check:
+
+- `~/.local/share/shaderless/compiled/<appid>/` (native Steam games)
 - `~/.cache/mesa_shader_cache*` (or `$MESA_SHADER_CACHE_DIR`)
-- `~/.local/share/Steam/steamapps/shadercache/<appid>/`
-- `~/.local/share/Steam/steamapps/compatdata/<appid>/` (look for `vkd3d-proton.cache*`)
+- `steamapps/shadercache/<appid>/`, in the Steam library that holds the game
+- `steamapps/compatdata/<appid>/`, in the same library (look for `vkd3d-proton.cache*`)
 
 ## Differences from SCSKiller (Windows)
 
 Done: game discovery (native + Flatpak Steam, Heroic Epic, Lutris Epic/Ubisoft/standalone), `▶ Play` game launching, all engine readers, upfront `Needs Recording` readiness checks, planning, compile through Proton with per-game launch options & Goverlay `bgmod` Low-Latency forwarding, Record mode (including NVIDIA Streamline & REFramework games), `🎯 Recorded Only` mode, fast incremental re-compile, optional automatic recording of all games, optional automatic compile after a game closes, driver/Proton/game-update/launch-option stale detection, GitHub release update notice, and `crash.log` diagnostics.
-Not yet: manual non-launcher games, community recordings, compile queue / stop & resume, and some recorder extras (frame-time logging, recording alongside ReShade/other `d3d12.dll` mods, NVAPI state).
+Not yet: manual non-launcher games, community recordings, compile queue, and some recorder extras (frame-time logging, recording alongside ReShade/other `d3d12.dll` mods, NVAPI state).
 
 ## 💜 Support
 
