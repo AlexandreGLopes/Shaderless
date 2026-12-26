@@ -1,0 +1,289 @@
+# Sessão offline sem EasyAntiCheat e correções do Nightreign
+
+Base: `v0.3.0-beta` (`fe4c35f`). Alvos: Lords of the Fallen (1501750) e Elden Ring Nightreign (2622380), Steam nativa, AMD/RADV.
+
+## 1. Objetivo
+
+1. Fazer o Nightreign ser lido corretamente a partir dos arquivos do jogo.
+2. Permitir gravar pipelines em jogos com EAC numa sessão offline, em que o EAC não é iniciado, e restaurar a pasta depois.
+
+**Regra central:** nenhum arquivo do Shaderless pode estar na pasta do jogo quando ele é aberto com o EAC. O recurso não esconde nada do anti-cheat, não altera arquivos do EAC e não roda junto com ele.
+
+Fora do escopo: Flatpak, Heroic, Lutris, BattlEye e outros anti-cheats, jogos fora do catálogo, edição automática do `localconfig.vdf`.
+
+## 2. Fatos verificados
+
+| Fato | Origem |
+|---|---|
+| Os dois jogos abrem e carregam o save sem o EAC quando o executável é trocado nas opções da Steam. `steam_appid.txt` não é necessário | Teste manual em 25/12/2026 |
+| O motor **já detecta** o EAC no Nightreign. O botão Record aparece porque a UI só o bloqueia quando `needsRecordFirst` é verdadeiro e o texto da nota contém `blocks ● record`. `RecorderManager.Install` recusaria | Execução de `DetectAntiCheat` na pasta real; `UiAssets.cs` |
+| O leitor procura `Data0.bhd`, mas no disco é `data0.bhd`. Com links de nome correto, `Detect` passa a retornar `DXIL+RTS0` | Execução de `FromSoftReader` |
+| Corrigido o nome, `Index` falha com `Failed to decompress Oodle data (Expected: 630545, Result: 0)`. `Codecs.Load` retorna sem fazer nada fora do Windows | Idem; `Codecs.cs` |
+| O LOTF é detectado como Unreal 5.1 e exige gravação | `scan-readiness.json` |
+| `recorder.cpp` recusa gravar se houver `EasyAntiCheat` ou `start_protected_game.exe` ao lado do exe. Isso afeta o Nightreign; no LOTF o EAC fica na raiz | `admitted()` |
+| `ShaderEngine.Offline.cs` usa `kernel32`, registro e processo suspenso. Serve de referência, não é reutilizável no Linux | Leitura |
+| Testes na base: 99 passam, 1 ignorado, 2 falham por esperarem outra biblioteca de jogos (`Test_GameDiscovery_HeroicSource`, `Test_GameManager_StrictPhysicalDiskTruth`) | `dotnet test` |
+
+**Detecção do LOTF:** com a fase 1 aplicada e o id `1501750`, `Detect` retorna Unreal 5.1 e `Index` lê 89.845 shaders em 7 s, igual ao app. A causa da classificação `Carved` numa sonda anterior não foi isolada (id diferente e Oodle nativo ausente).
+
+## 3. Fase 1: leitura do Nightreign
+
+### 3.1 Nomes sem diferenciar maiúsculas
+Em `upstream/Shaderless.Engine/FromSoft/FromSoftReader.cs`:
+- `SourceFiles` deve listar a pasta e comparar com `OrdinalIgnoreCase`, mantendo a ordem de `Title.Archives`.
+- Localizar o `.bdt` da mesma forma, num auxiliar único usado também em `ShaderFilesOf` e no ramo de título desconhecido de `Detect`.
+- Aplicar o mesmo à pasta `shader` (Dark Souls: Remastered).
+- Se houver dois nomes que só diferem em maiúsculas, preferir o exato.
+
+Em `ShaderCompilerCoordinator.GetOrComputeStaticReadiness`, trocar o sufixo da chave de `v3` para `v4`. Sem isso o erro antigo continua em cache.
+
+### 3.2 Oodle no Linux
+Em `upstream/Shaderless.Engine/App/Codecs.cs`:
+- Carregar o Oodle nativo também no Linux x64 com AVX2 e BMI2. O CUE4Parse já conhece `liboodle-data-shared.so` (release OodleUE `2026-06-04-1357`, pacote `gcc-x64`).
+- Incluir o SHA-256 dessa biblioteca em `Pinned`. Nunca carregar arquivo sem hash conferido.
+- Baixar sob demanda. Não incluir no pacote, pois o Oodle não é redistribuível.
+- Manter o comportamento de `zlib` inalterado.
+- Se o download falhar, a mensagem deve citar o Oodle, e não "arquivo não suportado".
+- Confirmar que `AppStore.DefaultDir` aponta para um local gravável no Linux.
+
+**Resultado (26/12/2026):** 3.1 e 3.2 implementados e revisados, sem commit. No Nightreign real, `Index` lê 56.410 shaders, mas `Planner.Check` retorna `NeedsRecording`: quase nenhum vertex shader tem layout conhecido, e o plano máximo seria de 1,9 milhão de pipelines, na maioria adivinhados. **A sessão offline continua necessária para esse jogo.**
+
+### 3.3 Falha ao obter o Oodle (concluída em 26/12/2026)
+- No Linux, os leitores Unreal voltam ao decodificador em C# (comportamento anterior) quando o Oodle nativo não puder ser obtido. No FromSoftware o erro é mantido, pois o decodificador em C# falha nesses arquivos.
+- No Windows nada muda.
+- Tentar o download no máximo uma vez a cada 5 minutos por processo, para um scan sem internet não ficar lento.
+- `GetOrComputeStaticReadiness` não grava em `scan-readiness.json` um resultado causado por falha de download. Usar um tipo de exceção próprio, sem comparar texto. Isso inclui o resultado Unreal obtido pelo decodificador em C#: ele é recalculado a cada scan até o Oodle ficar disponível.
+
+**Aceite:** teste com download que falha: Unreal usa o decodificador em C#, FromSoftware mostra o erro, nada vai para o cache, e uma nova tentativa bem-sucedida recupera o jogo.
+
+## 4. Fase 2: UI do anti-cheat (concluída em 26/12/2026)
+
+- Acrescentar `string? AntiCheat` a `GameInfo`, preenchido no scan com o valor de `StaticReadinessEntry` ou `DetectAntiCheat`. Preencher também em `RefreshSingleGameRecorderState`.
+- Em `UiAssets.cs`, bloquear o Record por `g.antiCheat`, não pelo texto da nota. Vale para os dois ramos de botões.
+- `Install` e `TryAutoInstall` continuam recusando anti-cheat, sem exceção.
+
+**Aceite:** o Nightreign mostra Needs Recording com Record bloqueado. Um jogo com EAC que compile a partir dos arquivos mostra Record bloqueado e mantém Kill Stutter.
+
+## 5. Fase 3: sessão offline
+
+### 5.1 Fluxo
+
+```
+App: "Offline Record" + confirmação
+ └─ grava um PEDIDO na pasta de dados (nada na pasta do jogo)
+ └─ abre steam://rungameid/<appid>
+Steam: executa  <wrapper> %command%
+ └─ wrapper encontra o pedido e chama  shaderless-cli offline-prepare <appid>
+      └─ valida, copia o save, grava o diário, instala o gravador
+ └─ troca o iniciador do EAC pelo exe do jogo e espera ele fechar
+ └─ chama  shaderless-cli offline-cleanup <appid>
+```
+
+Só o wrapper instala o gravador. Se ele não estiver configurado na Steam, o jogo abre normalmente com o EAC e com a pasta intacta, e o pedido expira.
+
+### 5.2 Catálogo
+`src/Shaderless.Core/Games/OfflineEacCatalog.cs`, lista fixa no código:
+
+| AppId | Iniciador (EAC) | Executável | Saves, a partir de `pfx/drive_c/users/steamuser` |
+|---|---|---|---|
+| 1501750 | `LOTF2.exe` | `LOTF2/Binaries/Win64/LOTF2-Win64-Shipping.exe` | `AppData/Local/LOTF2/Saved/SaveGames` |
+| 2622380 | `Game/start_protected_game.exe` | `Game/nightreign.exe` | `AppData/Roaming/Nightreign` |
+
+Só entram jogos testados no Linux. Não usar o `offline-eac.json` do upstream.
+
+### 5.3 Estado
+Em `<DataDir>/offline/<appid>/`:
+- `request.json`: `appId`, `gameId`, `installPath`, `prefixPath`, caminho da CLI, `createdAt`. Vale 120 s.
+- `session.json` (diário): `state` (`Preparing`, `Running`, `Cleaning`), `nonce` de 128 bits, `installPath`, `exeDir`, `buildId`, `original[]` (caminho, tamanho, mtime de toda a instalação), `created[]` (nomes) e `hashes{}`.
+- `lock`: exclusão entre app, CLI e wrapper.
+
+Gravações atômicas com flush em disco. O diário registra cada nome **antes** de o arquivo ser criado, incluindo temporários. Diário ilegível conta como sessão pendente: bloqueia, nunca é ignorado.
+
+### 5.4 Wrapper
+O app instala `<DataDir>/bin/steam-launch.sh` (0755) e o atualiza ao iniciar. Opção que o usuário cola na Steam, mantendo o que já usa:
+
+```
+MANGOHUD=1 gamemoderun "<DataDir>/bin/steam-launch.sh" %command%
+```
+
+Comportamento, com o AppId extraído do argumento `AppId=<n>`:
+
+| Situação | Ação |
+|---|---|
+| Sem pedido e sem diário | `exec "$@"`, sem iniciar .NET |
+| Diário pendente | Rodar cleanup. Se limpar, seguir para as linhas abaixo; se não, avisar (`notify-send`) e sair com erro **sem abrir o jogo** |
+| Pedido expirado | Apagar o pedido e abrir normalmente |
+| Pedido válido | Consumir por `mv` e rodar `offline-prepare`. Se falhar, rodar cleanup e sair sem abrir |
+| Preparado | Trocar o argumento **igual** ao caminho do iniciador pelo exe. Zero ou mais de uma troca: cleanup e erro |
+| CLI ausente com diário pendente | Não abrir o jogo |
+| `wrapper.lock` ocupado | Avisar e sair sem abrir |
+
+Ao abrir a sessão, exportar `SHADERLESS_OFFLINE_SESSION=<nonce>` e pôr `d3d12=n,b` em `WINEDLLOVERRIDES`, preservando o valor existente. Rodar como filho (não `exec`), tratar `TERM`/`INT`/`HUP`, fazer a limpeza e devolver o código de saída do jogo. Ler os arquivos de estado como dados, nunca com `source` ou `eval`.
+
+### 5.5 `offline-prepare`
+Despachar antes de `DriverDetector` em `Cli/Program.cs`, para não atrasar a abertura. Recusar se:
+- o jogo não estiver no catálogo ou não for Steam nativa;
+- `DetectAntiCheat` não for `EasyAntiCheat`, ou a chamada com `ignore: EasyAntiCheat` achar outro;
+- o jogo estiver em execução ou sendo compilado;
+- já existir na pasta do exe qualquer nome que a sessão criaria, `d3d12.dll`/`dxgi.dll` de terceiros ou ReShade;
+- a cópia do save falhar. Destino: `<DataDir>/games/<id>/save-backups/<data>`, mantendo as 5 últimas. Pasta de saves inexistente não é erro.
+
+Instalar `d3d12.dll`, `shaderless.ini`, `shaderless.armed` e, se `NeedsStreamlineCompanion`, `dxgi.dll`. Extrair a parte comum de `RecorderManager.Install` para um método interno; não apagar `goverlay.vars` nem migrar arquivos legados aqui.
+
+### 5.6 Gravador nativo
+Em `recorder.cpp`, `admitted()` passa a aceitar um segundo modo:
+
+```ini
+[shaderless]
+armed=offline-eac
+session=<nonce>
+```
+
+- Exigir `SHADERLESS_OFFLINE_SESSION` igual a `session`. Diferente ou ausente: não gravar.
+- Ignorar **apenas** `EasyAntiCheat`, `EasyAntiCheat_EOS` e `start_protected_game.exe` na checagem ao lado do exe.
+- Manter as demais marcas e a recusa quando a DLL cliente do EAC/BattlEye estiver carregada.
+- `armed=1` continua idêntico.
+
+Recompilar com `build-native.sh` e versionar os binários.
+
+### 5.7 `offline-cleanup`
+Idempotente e seguro para repetir.
+1. Obter o lock. Se o jogo estiver ativo, não mexer.
+2. Esperar até 30 s o Wine liberar os arquivos.
+3. Apagar primeiro o que é carregado: `d3d12.dll`, `dxgi.dll`, `shaderless.armed`, `shaderless.ini`.
+4. Importar `shaderless.db` para `recording.db`. Se falhar, mover o banco para `<DataDir>/games/<id>/offline-session/`; a pasta do jogo fica limpa mesmo assim.
+5. Mover `shaderless.log` para a mesma pasta e apagar o restante do diário.
+6. Comparar com `original[]`.
+7. Remover o diário só quando nenhum nome de `created[]` existir.
+
+Apagar somente nomes do diário, e DLLs somente se `IsOurProxy` ou o hash confirmarem.
+
+**Jogo ativo:** não usar `ProtonRunner.IsGameRunning`. Ele examina todos os argumentos de todos os processos, e o próprio wrapper carrega `start_protected_game.exe` na linha de comando. Comparar só o nome em `argv[0]` e verificar se `d3d12.dll` está mapeada (`IsFileMappedByExternalProcess`).
+
+**Comparação:** arquivo novo ou alterado `.dll`, `.exe`, `.asi` ou `.sys` mantém o jogo bloqueado e é listado, exceto se o `buildid` mudou (atualização da Steam). Outros arquivos são só informados: o LOTF sempre altera `.sentry-native`, e o vkd3d escreve `vkd3d-proton.cache*`.
+
+### 5.8 Integração
+- Ao iniciar e em cada scan, o app tenta limpar sessões pendentes.
+- Com pedido ou diário presente: Play, Record e Compile bloqueados para o jogo; `Import`, `Uninstall` e `MigrateLegacyFiles` não tocam na pasta.
+- UI: botão **Offline Record** só para jogos do catálogo, no lugar do Record bloqueado. O modal explica o risco, pede a Steam em modo offline, mostra a opção de inicialização com botão de copiar e exige confirmação a cada sessão.
+- Se o pedido expirar sem ser consumido, avisar que o wrapper não está configurado.
+- CLI: `offline-record <jogo>`, `offline-status`, `offline-cleanup <appid>`.
+- Textos "blocks ● Record" passam a indicar Offline Record quando o jogo estiver no catálogo.
+
+### 5.9 Decisões após a parte 1 (26/12/2026)
+
+A parte 1 (catálogo, estado, limpeza, bloqueios e CLI `offline-status`/`offline-cleanup`) está concluída e revisada, sem commit. Para a parte 2:
+
+**Pedido sem diário.** Um pedido válido bloqueia Play, Record e Compile no app, para não haver duas aberturas. `Import` e as demais rotinas seguem normais, pois nada foi instalado. Pedido expirado não bloqueia.
+
+**Wrapper vivo.** Entre a preparação e o aparecimento do jogo em `/proc`, um scan do app não pode limpar a sessão:
+- o wrapper mantém `flock` exclusivo em `<DataDir>/offline/<appid>/wrapper.lock` desde antes de `offline-prepare` até sair, e o descritor é herdado pelo jogo;
+- a limpeza trata esse lock ocupado como jogo ativo;
+- só `offline-cleanup <appid> --from-wrapper` ignora esse lock. As demais verificações de jogo ativo continuam valendo;
+- sem o utilitário `flock`, o wrapper não abre a sessão offline e segue a regra de falha da tabela 5.4.
+
+**Sessão presa.** Novo comando `offline-recover <appid>`, sempre explícito: mostra o que encontrou e só age com `--yes`. Exige jogo inativo e nunca roda sozinho.
+- *Pasta íntegra, mas com programas alterados:* aceita o estado atual e encerra a sessão, só se nenhum nome de `created[]` restar. DLL de terceiro pode ficar se a pessoa confirmar, desde que `IsOurProxy` seja falso.
+- *Jogo desinstalado:* encerra só se `steamapps` estiver acessível, o `appmanifest` não existir e a pasta também não. Disco ausente não conta.
+- *Diário corrompido:* localiza a instalação pelo scan da Steam e o catálogo, remove apenas os nomes fixos `shaderless.*` e `shaderless_creates.csv`, temporários no formato `<nome>.<32 hex>.tmp` e as DLLs em que `IsOurProxy` for verdadeiro. A gravação é importada ou guardada como em 5.7. O diário corrompido é movido para `offline-session/`, não apagado.
+
+**Aviso na UI.** Sessão pendente que não pôde ser limpa mostra uma faixa fixa no app, com o motivo, o comando a usar e o texto: não abra o jogo nem remova o script das opções da Steam até resolver.
+
+## 6. Fase 4: compilação
+
+Usar o fluxo atual, começando por `--recorded-only`. Com anti-cheat, ele já não copia nada para a pasta do jogo; cobrir isso com teste.
+
+Antes da primeira compilação, copiar `steamapps/shadercache/<appid>`. Se `targetCachePath` for essa pasta, `PrepareDriverCachesForWarmer` com `resetCache` apaga `mesa_shader_cache_sf` inteiro, inclusive o que a Steam baixou (LOTF: a pasta toda tem cerca de 320 MB). Confirmar o caminho e preferir o modo incremental.
+
+### 6.1 Primeiro teste (LOTF, 26/12/2026)
+
+`Recorded Only` compilou as 17.433 pipelines e a pasta do jogo ficou idêntica à de 25/12. Dois achados:
+
+- **Destino errado.** O cache foi para `~/.local/share/Steam/steamapps/shadercache/1501750`, pasta que não é da Steam. A Steam deste sistema fica em `~/.steam/debian-installation`, e o jogo usa `MESA_GLSL_CACHE_DIR=<biblioteca do jogo>/steamapps/shadercache/<appid>` (`logs/shader_log.txt`). O jogo não lê o que foi compilado.
+- **Chaves corretas.** A identidade do driver é a mesma (`e7ba452f...`). Dos 26.864 shaders compilados, os 26.864 já estavam entre os 27.345 do cache do jogo: neste driver e versão, não há ganho para o LOTF.
+
+### 6.2 Destino, comparação e aplicação do cache (a implementar)
+
+Escopo do novo fluxo: jogo **nativo da Steam com driver Mesa**. NVIDIA, Flatpak, Heroic e Lutris mantêm o fluxo atual, exceto pelos itens 1 e 2.
+
+1. **Caminho da Steam.** `GetSteamShaderCachePath`: se `installPath` tiver a forma `<biblioteca>/steamapps/common/<pasta>`, usar `<biblioteca>/steamapps/shadercache/<appid>`. Sem `installPath`, achar a biblioteca pelo `appmanifest_<appid>.acf` nas entradas de `libraryfolders.vdf`; só então cair na raiz da Steam. `MesaBackend` e `NvidiaBackend` hoje passam `null`: precisam chegar ao mesmo caminho.
+2. **Raiz da Steam.** Só vale com `steamapps/libraryfolders.vdf` ou `config/libraryfolders.vdf`. Pasta `Steam` só com `shadercache` não é raiz. `GetAllSteamShaderCacheRoots` inclui todas as bibliotecas.
+3. **Compilar em separado.** O compilador grava em `<DataDir>/compiled/<appid>/`, nunca no cache do jogo. As limpezas de `PrepareDriverCachesForWarmer` só atingem essa pasta. `shaderless.warmed` feito contra outro destino não conta.
+4. **Comparar.** Por pasta de driver (`mesa_shader_cache_sf/<chave>/<gpu>/`), ler `foz_cache_idx.foz` dos dois lados e contar: novos, em comum, só no jogo. Somente leitura.
+5. **Adicionar (recomendado).** Acrescenta ao cache do jogo só as chaves que faltam. Nunca remove nem altera entradas existentes.
+6. **Substituir.** Troca `foz_cache.foz` e `foz_cache_idx.foz` das pastas de driver compiladas; as demais ficam. Pede confirmação com a contagem do que o jogo perderia.
+7. **Desfazer.** Antes de 5 ou 6, copiar os arquivos afetados para `<DataDir>/cache-backups/<appid>/<data>/`, com manifesto e hash. Manter os 2 últimos. Desfazer recusa, sem `--yes`, se o cache mudou depois da aplicação.
+8. **Segurança da escrita.** Recusar com o jogo aberto, compilação ou sessão offline em andamento, `fossilize_replay` rodando ou arquivo aberto por outro processo. Conferir cabeçalho, versão e coerência entre índice e dados; na dúvida, recusar. Escrever cópia temporária na mesma pasta, conferir, fsync e renomear, dados antes do índice; uma interrupção entre os dois deve ser detectada e desfeita na próxima execução. Verificar espaço em disco antes. Confirmar o formato e a ordem de leitura no `src/util/fossilize_db.c` da Mesa 25.2.8.
+9. **UI e CLI.** Nada é aplicado sozinho. Terminada a compilação, o cartão mostra `N new, N already in the game's cache, N only in the game's` e os botões `Add to Game`, `Replace` e, havendo backup, `Undo`. Zero novos: `Nothing new: the game already has all of these` e sem `Add`. CLI: `cache-compare`, `cache-add`, `cache-replace [--yes]`, `cache-undo [--yes]`, com `<appid|nome>`. `Cache Installed` só depois de aplicado; antes, `Compiled, not applied`.
+10. **Clear Cache / Clear All Caches.** Em jogo deste escopo apagam só `<DataDir>/compiled/<appid>`, nunca o cache da Steam nem os backups.
+11. **Volume.** `Re-Compile` pode gerar milhões de shaders deduzidos. Se os novos passarem de 200.000, avisar em `Add to Game` que o índice maior pode atrasar a abertura do jogo, e pedir confirmação.
+12. **Compilações antigas.** Cache em `~/.local/share/Steam/steamapps/shadercache/<appid>` com `shaderless_runtime.stamp`, quando essa pasta não é raiz da Steam: aceitar como origem de `cache-compare` e `cache-add` por `--from <pasta>`. Não mover nem apagar.
+13. **Testes** em pastas temporárias, com arquivos foz sintéticos: tudo acima, interrupção em cada passo, dados truncados, versão desconhecida, repetição de `Add` sem efeito, jogo com EAC sem escrita na pasta de instalação, NVIDIA e Flatpak sem regressão.
+
+### 6.3 Faixa da sessão ativa (a implementar)
+
+Com o jogo aberto ou fechando, a faixa vermelha com comando e `Do not open the game` parece erro. Para `kind=active`: estilo neutro, sem comando, texto `Offline session running. Close the game when you are done; the folder is restored automatically in a few seconds.` e botão do cartão `Offline Session Running`. O vermelho fica só para `pending`. A faixa deve sumir sozinha em até 10 s após a limpeza, sem Rescan.
+
+### 6.4 Recompilar o gravador sem mingw novo (a implementar)
+
+Quem só usa o programa não compila nada: `Native/d3d12.dll` vai pronta no repositório. Para quem altera `recorder.cpp`, `build-native.sh`:
+- testa antes se o compilador conhece `ID3D12StateObject`; se não, explica o motivo e sugere `./build-native.sh --container`;
+- `--container` usa docker ou podman com `archlinux` e `mingw-w64-gcc`, código montado só para leitura e saída em pasta temporária. Nunca é escolhido sozinho, pois baixa pacotes;
+- aceita um alvo (`recorder`, `dxgi`, `warmer`; padrão: todos), para não refazer o que não mudou;
+- nos dois modos, só troca o binário se a compilação passar e as exportações forem iguais às do `.def`.
+Atualizar o README.
+
+### 6.5 Parar a compilação (a implementar)
+
+Fechar o app em 26/12/2026 deixou o lote do compilador rodando sozinho por minutos, com quase toda a CPU, e 5,5 GB em `work/<appid>`.
+
+- Fechar a janela, SIGTERM e Ctrl+C cancelam a compilação e encerram o compilador e o Proton que ele abriu. Só processos iniciados por esta compilação, reconhecidos por PID e pasta de trabalho; nunca por nome, pois o executável de trabalho tem o nome do jogo.
+- Botão `Stop` no cartão durante a compilação, com o mesmo efeito. O que já foi compilado é mantido e a próxima compilação continua dali.
+- Ao cancelar ou terminar, apagar os temporários de lote (`_warmer_batches`) e devolver `*.full_bak` ao lugar. Na abertura, fazer o mesmo com sobras de uma interrupção, se nenhum compilador daquela pasta estiver vivo. Nunca apagar `games/<appid>/recording.db`.
+- `Re-Compile` com mais de 200.000 combinações pede confirmação, com a quantidade e uma estimativa de tempo assim que houver ritmo medido.
+
+## 7. Testes
+
+Automatizados, com pastas temporárias e `TestDataDirOverride`:
+- arquivos FromSoftware em minúsculas, maiúsculas e mistos;
+- Oodle: hash errado é recusado; falha de download gera mensagem clara;
+- `Install` e `TryAutoInstall` continuam recusando EAC;
+- cada recusa de `offline-prepare`, sem deixar arquivos;
+- interrupção após **cada** passo da preparação e da limpeza, seguida de nova limpeza: pasta igual à original;
+- DLL de terceiro com nome nosso não é apagada;
+- falha na importação preserva o banco e limpa a pasta;
+- diário corrompido bloqueia;
+- wrapper: todas as linhas da tabela, caminhos com espaço, código de saída, `TERM`;
+- jogo dado como inativo mesmo com o iniciador nos argumentos do wrapper.
+
+Critério: nenhuma falha além das 2 já conhecidas.
+
+Manuais, com o usuário, **Steam offline** e `monitor-eac.py` rodando:
+1. LOTF: nenhum sinal do EAC; `shaderless.log` confirma o carregamento; pipelines > 0. O LOTF traz Streamline em `Plugins`, fora da pasta do exe: se o log não aparecer, investigar `dxgi.dll`.
+2. A variável do nonce chega ao jogo dentro do contêiner da Steam.
+3. Botão "Parar" da Steam e `kill -9` no wrapper: a próxima abertura limpa ou bloqueia.
+4. Pasta restaurada, comparada com `pasta-lotf.txt` e `pasta-nightreign.txt`.
+5. Repetir no Nightreign.
+6. Compilar e medir com o MangoHud antes e depois. Não há resultado confirmado em AMD; relatar o número, mesmo sem ganho.
+
+Só abrir online depois de 1 a 4 passarem.
+
+## 8. Riscos que permanecem
+
+- Não há garantia contra banimento. O uso é por conta do usuário.
+- Se a sessão for interrompida **e** o wrapper for removido das opções antes da limpeza, a Steam abrirá o jogo com arquivos na pasta. O app deve avisar para não remover a opção com sessão pendente.
+- Atualizações podem mudar o iniciador ou impedir a abertura sem EAC. O wrapper falha fechado.
+
+## 9. Ordem e regras de implementação
+
+1. Fase 1: concluída, sem commit.
+2. Fase 2: concluída, sem commit. Falta conferir no app gráfico.
+3. Fase 3, parte 1 (estado, limpeza e testes de interrupção): concluída, sem commit. Parte 2 (`offline-recover`, prepare, wrapper, CLI e UI): código concluído e revisado em 26/12/2026, sem commit. Pendências:
+   - `d3d12.dll` recompilada em 26/12/2026 com GCC 16.2.0 (contêiner Arch), SHA-256 `c859355c350ab6a576b528cdc97a2331de89f9b2bcd87f4d380a1bcc9651d7f7`, com as mesmas exportações da original. Num prefixo Wine descartável (GE-Proton10-34, vkd3d-proton, RADV), com `start_protected_game.exe` ao lado, gravou uma pipeline com o nonce certo e nada com nonce errado.
+4. Teste manual com o usuário (Steam offline).
+   - Lords of the Fallen, 26/12/2026: concluído. 9 min de jogo, 17.433 pipelines, nenhum processo do EAC no monitor, sessão encerrada sozinha e nenhum arquivo do Shaderless na pasta; só `LOTF2/.sentry-native` (do próprio jogo) mudou. O Streamline não impediu a gravação.
+   - Abertura normal pelo mesmo wrapper, sem pedido: abriu com o EAC e com a pasta intacta.
+   - Nightreign, 26/12/2026: concluído. 5 min de jogo; a limpeza terminou cerca de 3 s depois de o jogo fechar.
+5. Fase 4.
+
+Uma fase por commit, sem `Co-Authored-By` e sem aspas duplas na mensagem. Manter mínimas as mudanças em `upstream/`. Parar e devolver a dúvida se algum fato da seção 2 não se confirmar ou se for preciso instalar arquivos na pasta do jogo por outro caminho que não o wrapper.

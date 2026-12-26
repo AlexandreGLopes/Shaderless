@@ -58,7 +58,8 @@ public record GameInfo(
     string? ReadinessNote = null,        // scan-time readiness note on uncompiled cards
     string? LauncherRunner = null,       // Heroic store runner ("legendary", "sideload", "gog", "nile"), Lutris slug, or Manual runner path
     string? LaunchCommand = null,        // Manual game optional custom shell launch command (B4)
-    bool IsRunning = false               // true when the game's executable is currently running in /proc
+    bool IsRunning = false,              // true when the game's executable is currently running in /proc
+    string? AntiCheat = null             // the anti-cheat in the game's folder (e.g. "EasyAntiCheat"), which blocks Record; null when none
 )
 {
     public string RawId => Id.StartsWith("flatpak_", StringComparison.OrdinalIgnoreCase) ? Id["flatpak_".Length..] : Id;

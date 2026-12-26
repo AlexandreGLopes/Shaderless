@@ -40,6 +40,11 @@ public static class GameLauncher
         };
     }
 
+    /// <summary>Asks Steam to open a game whose offline request was just written (which blocks <see cref="Launch"/>).</summary>
+    internal static (bool Ok, string? Error) StartOfflineSession(
+        GameInfo game, Func<string, bool>? commandExists, Func<GameLaunchSpec, (bool Ok, string? Error)>? processStarter) =>
+        (processStarter ?? StartDetachedProcess)(BuildLaunchSpec(game, commandExists));
+
     public static GameLaunchResult Launch(
         GameInfo game,
         bool isCompiling = false,
@@ -54,6 +59,11 @@ public static class GameLauncher
             return new GameLaunchResult(
                 false,
                 $"Cannot launch '{game.Name}' while shader compilation is in progress.");
+        }
+
+        if (OfflineSessionGuard.LaunchBlockReason(game) is { } offline)
+        {
+            return new GameLaunchResult(false, offline);
         }
 
         if (game.IsRunning || ProtonRunner.IsGameRunning(game, procRoot))

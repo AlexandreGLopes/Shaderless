@@ -90,6 +90,8 @@ class Program
         // Pre-warm library discovery & cache state immediately in parallel while GTK / WebKitGTK initializes the window
         Task<(IDriverBackend Backend, DriverInfo Driver, IReadOnlyList<GameInfo> Games)>? startupPrewarmTask = Task.Run(async () =>
         {
+            OfflineWrapper.TryInstall();
+            OfflineCleanup.TryCleanAll();
             var backend = await DriverDetector.DetectActiveBackendAsync();
             var drv = await backend.GetDriverInfoAsync();
             var gms = await gameManager.ScanAllGamesAsync(backend, preloadedDriverInfo: drv);
@@ -114,6 +116,22 @@ class Program
         var compileLock = new SemaphoreSlim(1, 1);
         var sendLock = new object();
         IReadOnlyList<GameInfo> lastKnownGames = Array.Empty<GameInfo>();
+
+        // offline sessions: an expired request is removed when read, so its notice is kept here until dismissed
+        var offlineGate = new object();
+        var expiredNotices = new Dictionary<string, OfflineSessionInfo>();
+        IReadOnlyList<OfflineSessionInfo> offlineSessions = [];
+        IReadOnlyList<OfflineSessionInfo> ReadOfflineSessions()
+        {
+            lock (offlineGate)
+            {
+                var current = OfflineStatus.Read(OfflineWrapper.FindCli());
+                foreach (var session in current)
+                    if (session.Kind == "expired") expiredNotices[session.AppId] = session;
+                    else expiredNotices.Remove(session.AppId);
+                return offlineSessions = [.. current.Where(s => s.Kind != "expired"), .. expiredNotices.Values];
+            }
+        }
 
         void SafeSendWebMessage(string json)
         {
@@ -154,6 +172,12 @@ class Program
                     $"{driver.DeviceName} • {driver.DriverName} (v{driver.DriverVersion})");
                 var settings = Shaderless.Core.SettingsManager.Load();
                 var crashLog = Shaderless.Core.CrashLogger.GetStatus();
+                var offline = new
+                {
+                    appIds = OfflineEacCatalog.All.Select(g => g.AppId).ToArray(),
+                    launchOption = OfflineWrapper.LaunchOption,
+                    sessions = ReadOfflineSessions()
+                };
 
                 var payload = JsonSerializer.Serialize(new
                 {
@@ -161,7 +185,8 @@ class Program
                     driver,
                     games,
                     settings,
-                    crashLog
+                    crashLog,
+                    offline
                 }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
 
                 SafeSendWebMessage(payload);
@@ -278,6 +303,8 @@ class Program
                     target = lastKnownGames.FirstOrDefault(g => g.Id == exitedGame.Id) ?? exitedGame;
                 }
                 catch { }
+                // the session's cleanup hasn't run yet: nothing to compile from
+                if (OfflineSessionGuard.LaunchBlockReason(target) != null) return;
                 await RunGameCompilationAsync(target, ct, recordedOnly: gameManager.IsSavedAsRecordedOnly(target.Id));
             },
             onGameExited: async (_, _) =>
@@ -312,6 +339,7 @@ class Program
         _ = Task.Run(async () =>
         {
             string? lastProtonSig = null;
+            int ticks = 0;
             try { lastProtonSig = ProtonRunner.GetLauncherProtonConfigSignature(); } catch { }
 
             while (!configWatchCts.Token.IsCancellationRequested)
@@ -321,6 +349,14 @@ class Program
                     await Task.Delay(2000, configWatchCts.Token);
                     if (!clientAcknowledged || compileLock.CurrentCount == 0)
                         continue;
+
+                    // the wrapper ends a session after the game has closed: follow it while one is shown
+                    var shown = offlineSessions.Where(s => s.Kind != "expired").ToList();
+                    if (shown.Count > 0 && ++ticks % 3 == 0 &&
+                        !ReadOfflineSessions().Where(s => s.Kind != "expired").SequenceEqual(shown))
+                    {
+                        await SendCurrentStateAsync(waitIfBusy: true);
+                    }
 
                     string currentSig = ProtonRunner.GetLauncherProtonConfigSignature();
                     if (lastProtonSig == null)
@@ -479,7 +515,40 @@ class Program
                         driverBackend = await DriverDetector.DetectActiveBackendAsync();
                     }
 
-                    if (action == "scan")
+                    if (action == "dismiss-offline-notice")
+                    {
+                        string appId = doc.RootElement.GetProperty("appId").GetString()!;
+                        lock (offlineGate) expiredNotices.Remove(appId);
+                        await SendCurrentStateAsync(waitIfBusy: true);
+                    }
+                    else if (action == "offline-record")
+                    {
+                        string gameId = doc.RootElement.GetProperty("gameId").GetString()!;
+                        var game = lastKnownGames.FirstOrDefault(g => g.Id == gameId);
+                        // only the confirmation dialog sends this, once per session
+                        bool confirmed = doc.RootElement.TryGetProperty("confirmed", out var yes) && yes.ValueKind == JsonValueKind.True;
+                        if (game != null && confirmed)
+                        {
+                            var started = OfflineRecord.Start(game, OfflineWrapper.FindCli());
+                            if (!started.Ok)
+                            {
+                                SafeSendWebMessage(JsonSerializer.Serialize(
+                                    new { type = "error", gameId, message = started.Message },
+                                    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+                            }
+                            await SendCurrentStateAsync(waitIfBusy: true);
+                            if (started.Ok)
+                            {
+                                // a request nobody takes expires: say so without waiting for a rescan
+                                _ = Task.Run(async () =>
+                                {
+                                    await Task.Delay(OfflineRequest.Lifetime + TimeSpan.FromSeconds(3));
+                                    await SendCurrentStateAsync(waitIfBusy: true);
+                                });
+                            }
+                        }
+                    }
+                    else if (action == "scan")
                     {
                         await SendCurrentStateAsync();
                     }

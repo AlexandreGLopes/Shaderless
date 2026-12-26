@@ -28,6 +28,7 @@ public class GameManager
         CancellationToken cancellationToken = default,
         DriverInfo? preloadedDriverInfo = null)
     {
+        OfflineCleanup.TryCleanAll();
         var tasks = _sources.Select(s => DiscoverSourceSafeAsync(s, cancellationToken));
         var results = await Task.WhenAll(tasks);
 
@@ -51,6 +52,7 @@ public class GameManager
         var driverInfo = await driverBackend.GetDriverInfoAsync(cancellationToken);
         string activeDriverSummary = $"{driverInfo.DeviceName} • {driverInfo.DriverName} (v{driverInfo.DriverVersion})";
         CrashLogger.SetActiveDriverSummary(activeDriverSummary);
+        OfflineCleanup.TryCleanAll();
         var tasks = _sources.Select(s => DiagnoseSourceSafeAsync(s, cancellationToken));
         var rawDiagnostics = await Task.WhenAll(tasks);
 
@@ -373,7 +375,8 @@ public class GameManager
                     CompileNote = compileNote,
                     NeedsRecordingFirst = needsRecordingFirst,
                     ReadinessNote = readinessNote,
-                    IsRunning = isRunning
+                    IsRunning = isRunning,
+                    AntiCheat = AntiCheatName(g)
                 };
             });
 
@@ -438,9 +441,13 @@ public class GameManager
             CompileNote = compileNote,
             NeedsRecordingFirst = needsRecordingFirst,
             ReadinessNote = readinessNote,
-            IsRunning = isRunning
+            IsRunning = isRunning,
+            AntiCheat = AntiCheatName(g)
         };
     }
+
+    private static string? AntiCheatName(GameInfo g) =>
+        RecorderManager.DetectAntiCheat(g) is var found && found != Shaderless.Engine.AntiCheat.None ? found.ToString() : null;
 
     public void SaveGameCompiled(
         string gameId,

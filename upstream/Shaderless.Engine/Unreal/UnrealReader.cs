@@ -919,7 +919,11 @@ public sealed partial class UnrealReader(string? dataDir = null) : IEngineReader
     // Oodle's LZ block header: low 6 bits 0x0C (version 4), then a compressor id below 13
     static bool OodleBlock(byte[] b) => b.Length >= 2 && (b[0] & 0x3F) == 0x0C && (b[1] & 0x7F) < 13;
 
-    static void InitCodecs() => Codecs.Load();
+    static void InitCodecs()
+    {
+        try { Codecs.Load(); }
+        catch (OodleUnavailableException) { } // Linux: CUE4Parse decodes Oodle in managed code, as without the library
+    }
 
     static DefaultFileProvider Mount(string paks, EGame game, FAesKey? key)
     {

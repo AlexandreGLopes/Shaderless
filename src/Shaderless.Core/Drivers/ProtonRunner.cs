@@ -3998,7 +3998,9 @@ public class ProtonRunner
 
             string vkd3dCache = Path.Combine(targetCachePath, "VKD3D_shader_cache");
             string glCache = Path.Combine(targetCachePath, "nvidiav1", "GLCache");
-            bool hasAntiCheat = Shaderless.Core.Games.RecorderManager.DetectAntiCheat(game) != Shaderless.Engine.AntiCheat.None;
+            // a game with a pending offline session is left alone like one with anti-cheat
+            bool hasAntiCheat = Shaderless.Core.Games.RecorderManager.DetectAntiCheat(game) != Shaderless.Engine.AntiCheat.None ||
+                Shaderless.Core.Games.OfflineSessionGuard.BlockReason(game) != null;
             string? gameExeDir = !hasAntiCheat
                 ? Shaderless.Core.Games.RecorderManager.ExeDir(game)
                 : null;

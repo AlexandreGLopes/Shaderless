@@ -16,7 +16,8 @@ public sealed class EngineReaders(params (string Family, IEngineReader Reader)[]
         {
             EngineInfo? e;
             try { e = reader.Detect(game); }
-            catch (Exception ex) { error ??= ex; continue; } // one reader choking on the game's files doesn't stop the next
+            // one reader choking on the game's files doesn't stop the next; a missing Oodle does: the next would misread the game
+            catch (Exception ex) when (ex is not App.OodleUnavailableException) { error ??= ex; continue; }
             if (e == null) continue;
             if (e.Unsupported == null && !e.Encrypted) return e;
             first ??= e;

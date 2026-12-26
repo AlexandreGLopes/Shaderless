@@ -60,7 +60,7 @@ public sealed class FromSoftReader(string dataDir, Func<string, string?>? downlo
         if (dir == null || !Directory.Exists(dir)) return null;
         var title = TitleOf(game);
         if (title == null)
-            return Directory.EnumerateFiles(dir, "*.bhd").Any(b => File.Exists(Path.ChangeExtension(b, ".bdt")) && IsEncryptedBhd(b))
+            return Directory.EnumerateFiles(dir).Any(b => b.EndsWith(".bhd", StringComparison.OrdinalIgnoreCase) && BdtOf(b) != null && IsEncryptedBhd(b))
                 ? new EngineInfo(Family, "-", null, UnrealRhi.Ambiguous, false, "FromSoftware archives Shaderless has no key for (a title it doesn't know yet)") // not Encrypted: no user key opens them
                 : null;
         if (Archives(game, dir, title, out var why) is not { } archives) return new EngineInfo(Family, "-", title.Name, title.Api, false, why);
@@ -205,10 +205,25 @@ public sealed class FromSoftReader(string dataDir, Func<string, string?>? downlo
         return string.Join('|', (parts.Length > 1 ? parts[..^1] : parts).Select((p, i) => i == 0 ? p : Path.GetFileName(p)));
     }
 
+    /// <summary>The path in <paramref name="paths"/> whose file name is <paramref name="name"/> ignoring case, as installs on a
+    /// case-sensitive file system may spell it (Nightreign ships data0.bhd); the exact name wins. Null when none.</summary>
+    static string? Named(IEnumerable<string> paths, string name) =>
+        paths.Where(p => Path.GetFileName(p).Equals(name, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(p => Path.GetFileName(p) == name).ThenBy(p => p, StringComparer.Ordinal).FirstOrDefault();
+
+    /// <summary>The .bdt beside a .bhd, whatever its case; null when there is none.</summary>
+    static string? BdtOf(string bhd) =>
+        Named(Directory.EnumerateFiles(Path.GetDirectoryName(bhd)!), Path.GetFileNameWithoutExtension(bhd) + ".bdt");
+
     /// <summary>What the shaders come from (the content hash): the title's archive headers, or its loose shader files.</summary>
-    static IEnumerable<FileInfo> SourceFiles(string dir, Title title) => title.Archives.Length == 0
-        ? new DirectoryInfo(Path.Combine(dir, "shader")).EnumerateFiles("*.dcx").OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
-        : title.Archives.Select(a => new FileInfo(Path.Combine(dir, a + ".bhd"))).Where(f => f.Exists && File.Exists(Path.ChangeExtension(f.FullName, ".bdt")));
+    static IEnumerable<FileInfo> SourceFiles(string dir, Title title)
+    {
+        if (title.Archives.Length == 0)
+            return new DirectoryInfo(Named(Directory.EnumerateDirectories(dir), "shader") ?? Path.Combine(dir, "shader")).EnumerateFiles()
+                .Where(f => f.Name.EndsWith(".dcx", StringComparison.OrdinalIgnoreCase)).OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase);
+        var files = Directory.EnumerateFiles(dir).ToList();
+        return title.Archives.Select(a => Named(files, a + ".bhd")).OfType<string>().Where(f => BdtOf(f) != null).Select(f => new FileInfo(f));
+    }
 
     /// <summary>The title's archives present (a .bhd with its .bdt), in <see cref="Title.Archives"/> order, each with the
     /// key that opens it; null when one has none (<paramref name="why"/> says which, and where a user can put them).</summary>
@@ -245,7 +260,7 @@ public sealed class FromSoftReader(string dataDir, Func<string, string?>? downlo
         {
             if (byHash.Count == 0) yield break;
             var entries = Souls.ParseBhd(Souls.DecryptBhd(File.ReadAllBytes(bhd.FullName), key), title.Hash64).Where(e => byHash.ContainsKey(e.Hash)).ToList();
-            using var bdt = File.OpenHandle(Path.ChangeExtension(bhd.FullName, ".bdt"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var bdt = File.OpenHandle(BdtOf(bhd.FullName) ?? throw new FileNotFoundException($"{bhd.Name}: its .bdt is gone"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             foreach (var e in sample ? entries.OrderBy(e => e.Size) : entries.OrderBy(e => e.Offset))
             {
                 ct.ThrowIfCancellationRequested();

@@ -50,6 +50,28 @@ public class ShaderCompilerCoordinator
 
         await Task.Delay(50, cancellationToken);
 
+        // held until the compile ends: an offline session must not start under it
+        bool offlineCapable = game.Source == GameSource.Steam && OfflineEacCatalog.Find(game.RawId) != null;
+        using var compileLock = offlineCapable ? OfflineSessionStore.TryCompileLock(game.RawId) : null;
+        string? sessionBlock = OfflineSessionGuard.LaunchBlockReason(game) ??
+            (offlineCapable && compileLock == null ? $"'{game.Name}' is busy: another compile or an offline session is using it." : null);
+
+        if (sessionBlock is { } offlineMsg)
+        {
+            yield return new CompilationProgress(
+                GameId: game.Id,
+                GameName: game.Name,
+                ProcessedShaders: 0,
+                TotalShaders: estimatedTotal,
+                Percentage: 0,
+                CurrentAction: offlineMsg,
+                IsComplete: true,
+                Failed: true,
+                ErrorMessage: offlineMsg
+            );
+            yield break;
+        }
+
         var antiCheat = RecorderManager.DetectAntiCheat(game);
         if (antiCheat != Shaderless.Engine.AntiCheat.None)
         {
@@ -509,7 +531,7 @@ public class ShaderCompilerCoordinator
             if (!hasDb)
             {
                 string nothingMsg = antiCheat != Shaderless.Engine.AntiCheat.None
-                    ? "Nothing to compile from the game's files for this engine yet (its shaders can't be paired into pipelines without a recording, and anti-cheat blocks recording)."
+                    ? WithOfflineHint(game, "Nothing to compile from the game's files for this engine yet (its shaders can't be paired into pipelines without a recording, and anti-cheat blocks recording).")!
                     : "Nothing to compile from the game's files for this engine yet: its shaders can't be paired into pipelines without a recording. Turn on ● Record, play about 5 minutes (DirectX 12), then Compile.";
                 RecorderManager.SaveCompileNote(game.Id, null);
 
@@ -542,12 +564,12 @@ public class ShaderCompilerCoordinator
 
             // A DX12 plan made without a (usable) recording is partly guessed or misses compressed companion archives: tell the user
             partialNote = (builtPlan != null || planCheck != null)
-                ? PartialCompileNote(
+                ? WithOfflineHint(game, PartialCompileNote(
                     planCheck,
                     antiCheat,
                     builtPlan?.Stats,
                     hasCompressedCompanions,
-                    linuxVkd3dStateDependent: true)
+                    linuxVkd3dStateDependent: true))
                 : null;
         }
 
@@ -836,7 +858,8 @@ public class ShaderCompilerCoordinator
         Shaderless.Engine.AntiCheat AntiCheat,
         Shaderless.Engine.Readiness? StaticReadiness,
         string? StaticReason,
-        bool HasCompressedCompanions);
+        bool HasCompressedCompanions,
+        string? DownloadError = null);   // the Oodle download failure behind this result; such a result is never saved
 
     private static readonly object _readinessLock = new();
     private static string? _loadedReadinessDataDir;
@@ -1073,7 +1096,10 @@ public class ShaderCompilerCoordinator
 
     /// <summary>Retroactively infers <see cref="GameInfo.CompileNote"/> from <c>work/&lt;id&gt;/plan.bin</c> for games
     /// compiled before enhanced partial-compile note tracking was saved to <c>compile-note.txt</c>.</summary>
-    public static string? InferRetroactiveCompileNote(GameInfo game, GpuVendor vendor)
+    public static string? InferRetroactiveCompileNote(GameInfo game, GpuVendor vendor) =>
+        WithOfflineHint(game, InferCompileNote(game, vendor));
+
+    static string? InferCompileNote(GameInfo game, GpuVendor vendor)
     {
         try
         {
@@ -1123,6 +1149,20 @@ public class ShaderCompilerCoordinator
     /// any shaders can be compiled (modeled after upstream <c>ShaderEngine.EvaluateGame</c> + <c>Planner.Check</c>).</summary>
     public static GameReadinessResult EvaluateReadiness(GameInfo game, GpuVendor vendor, int recordedPsos)
     {
+        var result = EvaluateStaticReadiness(game, vendor, recordedPsos);
+        return result with { ReadinessNote = WithOfflineHint(game, result.ReadinessNote) };
+    }
+
+    /// <summary>For the games of the offline catalog, a note that says anti-cheat blocks recording also says what to use.</summary>
+    static string? WithOfflineHint(GameInfo game, string? note) =>
+        note != null && OfflineRecord.For(game) != null &&
+        (note.Contains("blocks ● Record", StringComparison.Ordinal) || note.Contains("anti-cheat blocks", StringComparison.Ordinal) ||
+         note.Contains("blocked by anti-cheat", StringComparison.Ordinal))
+            ? note + " Use ⏺ Offline Record instead."
+            : note;
+
+    static GameReadinessResult EvaluateStaticReadiness(GameInfo game, GpuVendor vendor, int recordedPsos)
+    {
         try
         {
             if (string.IsNullOrEmpty(game.InstallPath) || !Directory.Exists(game.InstallPath))
@@ -1131,6 +1171,8 @@ public class ShaderCompilerCoordinator
             var entry = GetOrComputeStaticReadiness(game, vendor);
             if (entry == null)
                 return new(false, null);
+            if (entry.DownloadError != null)
+                return new(false, entry.DownloadError);
 
             string planBinPath = Path.Combine(RecorderManager.DataDir, "work", game.Id, "plan.bin");
             var lastPlan = TryReadPlanHeader(planBinPath);
@@ -1256,7 +1298,7 @@ public class ShaderCompilerCoordinator
         string dataDir = RecorderManager.DataDir;
         string buildStamp = ProtonRunner.GetGameBuildStamp(game);
         string aesStamp = GetAesKeyStamp(dataDir, game.Id, game.RawId);
-        string cacheKey = $"{game.Id}|{game.InstallPath}|{rawExe}|{buildStamp}|{aesStamp}|{vendor}|v3";
+        string cacheKey = $"{game.Id}|{game.InstallPath}|{rawExe}|{buildStamp}|{aesStamp}|{vendor}|v4";
 
         lock (_readinessLock)
         {
@@ -1280,6 +1322,8 @@ public class ShaderCompilerCoordinator
 
         Shaderless.Engine.EngineInfo? engineInfo = null;
         Shaderless.Engine.PlanCheck? staticCheck = null;
+        int oodleFailures = Shaderless.Engine.App.Codecs.FailuresOnThisThread;
+        string? downloadError = null;
         try
         {
             var reader = CreateAllEngineReaders(dataDir);
@@ -1291,6 +1335,7 @@ public class ShaderCompilerCoordinator
         }
         catch (Exception ex)
         {
+            if (ex is Shaderless.Engine.App.OodleUnavailableException) downloadError = ex.Message;
             staticCheck = new Shaderless.Engine.PlanCheck(Shaderless.Engine.Readiness.Unsupported, ex.Message);
         }
 
@@ -1307,7 +1352,12 @@ public class ShaderCompilerCoordinator
             AntiCheat: antiCheat,
             StaticReadiness: staticCheck?.Readiness,
             StaticReason: staticCheck?.Reason,
-            HasCompressedCompanions: hasCompressedCompanions);
+            HasCompressedCompanions: hasCompressedCompanions,
+            DownloadError: downloadError);
+
+        // Computed without Oodle: recompute next time, so a later successful download recovers the game
+        if (Shaderless.Engine.App.Codecs.FailuresOnThisThread != oodleFailures)
+            return computed;
 
         lock (_readinessLock)
         {

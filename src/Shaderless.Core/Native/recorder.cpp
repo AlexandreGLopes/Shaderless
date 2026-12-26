@@ -21,6 +21,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include "recorder_admission.h"
 
 #ifndef D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL2
 #define D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL2 ((D3D12_PIPELINE_STATE_SUBOBJECT_TYPE)28)
@@ -579,29 +580,31 @@ static void install_hooks(IUnknown* unk) {
 }
 
 // ---- admission: records only when the app armed this folder and no anti-cheat is beside the exe or loaded ----
-static const wchar_t* const kAntiCheat[] = {L"EasyAntiCheat", L"EasyAntiCheat_EOS", L"start_protected_game.exe", L"BattlEye", L"BEService.exe",
-    L"BEService_x64.exe", L"BEClient_x64.dll", L"BEClient.dll", L"GameGuard", L"XIGNCODE", L"nProtect", L"EAAntiCheat.Installer.exe",
-    L"mhypbase.dll", L"vgk.sys", L"PunkBuster", L"DenuvoAC", L"denuvo-anti-cheat.sys"};
 static std::atomic<int> g_admission;
 static bool admitted() {
     static std::once_flag once;
     std::call_once(once, [] {
-        const char* why = nullptr;
-        wchar_t v[16];
-        GetPrivateProfileStringW(L"shaderless", L"armed", L"", v, 16, (g_dir + L"shaderless.armed").c_str());
-        if (wcscmp(v, L"1")) GetPrivateProfileStringW(L"scskiller", L"armed", L"", v, 16, (g_dir + L"shaderless.armed").c_str());
-        if (wcscmp(v, L"1")) GetPrivateProfileStringW(L"scskiller", L"armed", L"", v, 16, (g_dir + L"scskiller.armed").c_str());
-        if (wcscmp(v, L"1")) why = "not armed";
-        for (auto m : kAntiCheat)
-            if (!why && GetFileAttributesW((g_dir + m).c_str()) != INVALID_FILE_ATTRIBUTES) why = "anti-cheat next to the exe";
-        for (auto m : {L"EasyAntiCheat_x64.dll", L"EasyAntiCheat_EOS.dll", L"BEClient_x64.dll", L"BEClient.dll"})
-            if (!why && GetModuleHandleW(m)) why = "anti-cheat client loaded";
+        bool offline = false;
+        auto ini = [](const wchar_t* section, const wchar_t* key, const wchar_t* file) {
+            wchar_t v[64];
+            DWORD n = GetPrivateProfileStringW(section, key, L"", v, 64, (g_dir + file).c_str());
+            return n < 63 ? std::wstring(v, n) : std::wstring();   // 63: truncated
+        };
+        auto env = [](const wchar_t* name) {
+            wchar_t v[64];
+            DWORD n = GetEnvironmentVariableW(name, v, 64);
+            return n < 64 ? std::wstring(v, n) : std::wstring();
+        };
+        auto beside = [](const wchar_t* name) { return GetFileAttributesW((g_dir + name).c_str()) != INVALID_FILE_ATTRIBUTES; };
+        auto loaded = [](const wchar_t* name) { return GetModuleHandleW(name) != nullptr; };
+        const char* why = admission_refusal(ini, env, beside, loaded, offline);
         if (!why) g_log = _wfopen((g_dir + L"shaderless.log").c_str(), L"a");
         g_admission = why ? -1 : 1;
         if (!why) {
             wchar_t p[MAX_PATH];
             GetModuleFileNameW(nullptr, p, MAX_PATH);
             logf("loaded into %ls (Linux/Proton recorder)", p);
+            if (offline) logf("offline session: recording without the anti-cheat, which was not started");
         }
     });
     return g_admission > 0;

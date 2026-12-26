@@ -33,12 +33,34 @@ class Program
             Console.WriteLine($"Shaderless {Shaderless.Core.AppPaths.Version}");
             return 0;
         }
-        PrintHeader();
-
         string command = args.Length > 0 ? args[0].ToLowerInvariant() : "help";
+        if (command != "offline-prepare") PrintHeader();
+        // the wrapper's own calls don't rewrite it
+        if (command is not ("offline-prepare" or "offline-cleanup")) OfflineWrapper.TryInstall();
         if (command is "logs" or "crash-log")
         {
             return ShowCrashLog();
+        }
+        // before the driver probe: the Steam wrapper runs these and must not be delayed
+        if (command == "offline-status")
+        {
+            return ShowOfflineStatus();
+        }
+        if (command == "offline-cleanup")
+        {
+            return CleanOfflineSession(args);
+        }
+        if (command == "offline-prepare")
+        {
+            return PrepareOfflineSession(args);
+        }
+        if (command == "offline-record")
+        {
+            return await RecordOfflineSessionAsync(args);
+        }
+        if (command == "offline-recover")
+        {
+            return RecoverOfflineSession(args);
         }
         if (command is "compile" or "compile-all" or "play" or "launch")
         {
@@ -142,6 +164,106 @@ class Program
         }
     }
 
+    /// <summary>0 only when no session is pending and no request is waiting.</summary>
+    static int ShowOfflineStatus()
+    {
+        bool pending = false;
+        foreach (var appId in OfflineSessionStore.KnownAppIds())
+        {
+            var read = OfflineSessionStore.ReadJournal(appId);
+            if (read.Journal is { } journal)
+                Console.WriteLine($"{appId}: PENDING session ({journal.State}) in {journal.ExeDir}. Run: offline-cleanup {appId} " +
+                    $"(if that can't end it: offline-recover {appId})");
+            else if (read.Problem != null)
+                Console.WriteLine($"{appId}: PENDING, unusable journal: {read.Problem} ({OfflineSessionStore.JournalPath(appId)}). " +
+                    $"Run: offline-recover {appId}");
+            var request = OfflineSessionStore.ReadRequest(appId);
+            if (request != null)
+                Console.WriteLine($"{appId}: {(request.IsExpired() ? "expired request" : "request waiting for the Steam wrapper")}");
+            pending |= read.Exists || request?.IsExpired() == false;
+        }
+        if (!pending) Console.WriteLine("No pending offline session.");
+        return pending ? 1 : 0;
+    }
+
+    /// <summary>0 only when nothing of the session is left pending.</summary>
+    static int CleanOfflineSession(string[] args)
+    {
+        bool fromWrapper = args.Length == 3 && args[2] == "--from-wrapper";
+        string appId = args.Length == 2 || fromWrapper ? args[1] : "";
+        if (!OfflineSessionStore.IsValidAppId(appId) ||
+            (OfflineEacCatalog.Find(appId) == null && !OfflineSessionStore.HasJournal(appId)))
+        {
+            Console.WriteLine($"Usage: ./run-cli.sh offline-cleanup <appid>   ({string.Join(", ", OfflineEacCatalog.All.Select(g => g.AppId))})");
+            return 1;
+        }
+        var result = OfflineCleanup.Clean(appId, new OfflineCleanupOptions { FromWrapper = fromWrapper });
+        foreach (var message in result.Messages) Console.WriteLine($"  {message}");
+        Console.WriteLine($"{appId}: {result.Status}{(result.Pending ? " (still pending)" : "")}");
+        return result.Pending ? 1 : 0;
+    }
+
+    /// <summary>Shows what is wrong and only with --yes acts on it. 0 only when no session is left pending.</summary>
+    static int RecoverOfflineSession(string[] args)
+    {
+        bool apply = args.Length == 3 && args[2] == "--yes";
+        string appId = args.Length == 2 || apply ? args[1] : "";
+        if (OfflineEacCatalog.Find(appId) == null)
+        {
+            Console.WriteLine($"Usage: ./run-cli.sh offline-recover <appid> [--yes]   ({string.Join(", ", OfflineEacCatalog.All.Select(g => g.AppId))})");
+            return 1;
+        }
+        var result = OfflineCleanup.Recover(appId, apply);
+        foreach (var message in result.Messages) Console.WriteLine($"  {message}");
+        Console.WriteLine($"{appId}: {(result.Ended ? "no session pending" : "still pending")}");
+        return result.Ended ? 0 : 1;
+    }
+
+    /// <summary>Run by the Steam wrapper, which reads the shaderless-session: lines. 0 prepared, 3 expired request.</summary>
+    static int PrepareOfflineSession(string[] args)
+    {
+        var result = OfflinePrepare.Run(args.Length == 2 ? args[1] : "");
+        foreach (var message in result.Messages) Console.Error.WriteLine($"  {message}");
+        if (result.Status == OfflinePrepareStatus.Prepared)
+        {
+            Console.WriteLine($"shaderless-session:nonce={result.Nonce}");
+            Console.WriteLine($"shaderless-session:launcher={result.Launcher}");
+            Console.WriteLine($"shaderless-session:exe={result.Exe}");
+            return 0;
+        }
+        return result.Status == OfflinePrepareStatus.Expired ? 3 : 1;
+    }
+
+    static async Task<int> RecordOfflineSessionAsync(string[] args)
+    {
+        var rest = args.Skip(1).Where(a => a != "--yes").ToArray();
+        string query = string.Join(' ', rest);
+        var games = (await new SteamLinuxSource().DiscoverGamesAsync()).Where(g => OfflineRecord.For(g) != null).ToList();
+        var game = query.Length == 0 ? null : MatchGame(games, query);
+        if (game == null)
+        {
+            Console.WriteLine("Usage: ./run-cli.sh offline-record <appid|name> [--yes]");
+            foreach (var g in games) Console.WriteLine($"  {g.Id}  {g.Name}");
+            return 1;
+        }
+
+        Console.WriteLine($"Offline Record: {game.Name} opens WITHOUT EasyAntiCheat.");
+        Console.WriteLine("  * Using this is at your own risk: your account can be banned.");
+        Console.WriteLine("  * Put Steam in offline mode BEFORE you continue.");
+        Console.WriteLine("  * Your save is backed up first.");
+        Console.WriteLine("  * While a session is pending, don't remove the script from the launch options.");
+        Console.WriteLine($"  * Launch options (add before %command%, keep what you already have): {OfflineWrapper.LaunchOption}");
+        Console.WriteLine("    Remove any bash -c '...' part that replaces the game's executable.");
+        if (!args.Contains("--yes"))
+        {
+            Console.Write("Type 'yes' to continue: ");
+            if (Console.ReadLine()?.Trim() != "yes") return 1;
+        }
+        var result = OfflineRecord.Start(game, OfflineWrapper.FindCli());
+        Console.WriteLine(result.Message);
+        return result.Ok ? 0 : 1;
+    }
+
     static void PrintHeader()
     {
         Console.ForegroundColor = ConsoleColor.Cyan;
@@ -166,6 +288,10 @@ class Program
         Console.WriteLine("  ./run-cli.sh record <id|name> [on|off] Enable or disable PSO recorder for a DX12 game");
         Console.WriteLine("  ./run-cli.sh compile <id|name> [--recorded-only] Pre-compile shaders (or only recorded pipelines)");
         Console.WriteLine("  ./run-cli.sh compile-all         Pre-compile shaders for all uncompiled games");
+        Console.WriteLine("  ./run-cli.sh offline-status      Show pending offline (no anti-cheat) sessions");
+        Console.WriteLine("  ./run-cli.sh offline-cleanup <appid> Take an offline session's files out of the game folder");
+        Console.WriteLine("  ./run-cli.sh offline-record <appid|name> Record in an offline session, without EasyAntiCheat (at your own risk)");
+        Console.WriteLine("  ./run-cli.sh offline-recover <appid> [--yes] End a session the cleanup can't (shows first, acts with --yes)");
         Console.WriteLine("  ./run-cli.sh clear <id|name>     Purge shader cache for a specific game (e.g. cyberpunk)");
         Console.WriteLine("  ./run-cli.sh clear-all           Purge ALL GPU driver and game shader caches");
         Console.WriteLine("  ./run-cli.sh clear-cache         Interactive cache clearing menu");

@@ -20,6 +20,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Games\steam-launch.sh" LogicalName="Shaderless.Core.steam-launch.sh" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Update="Native\shaderless_warm.exe">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

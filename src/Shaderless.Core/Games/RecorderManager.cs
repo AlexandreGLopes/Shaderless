@@ -72,6 +72,7 @@ public static class RecorderManager
     public static void MigrateLegacyFiles(string? dir)
     {
         if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+        if (OfflineSessionGuard.IsBlockedFolder(dir)) return;
 
         try
         {
@@ -119,16 +120,47 @@ public static class RecorderManager
         }
     }
 
-    static string? ProxySource()
+    /// <summary>A file the recorder needs next to the exe: copied from <paramref name="Source"/>, or written from <paramref name="Text"/>.</summary>
+    internal sealed record RecorderFile(string Name, string? Source, string? Text);
+
+    internal const string ArmedText = "[shaderless]\r\narmed=1\r\n";
+
+    /// <summary>What both installs (Record and an offline session) put next to the exe, in order. Checks nothing about the
+    /// folder. <paramref name="nativeDir"/>: tests.</summary>
+    internal static IReadOnlyList<RecorderFile> RecorderFiles(GameInfo game, string armed, string? nativeDir = null)
     {
-        foreach (var p in new[] { Path.Combine(AppContext.BaseDirectory, "Native", "d3d12.dll"), Path.Combine(AppContext.BaseDirectory, "d3d12.dll") })
+        var src = ProxySource(nativeDir) ?? throw new FileNotFoundException("the recorder (Native/d3d12.dll) was not found next to Shaderless");
+        var files = new List<RecorderFile> { new("d3d12.dll", src, null) };
+        if (NeedsStreamlineCompanion(game))
+            files.Add(new("dxgi.dll", DxgiProxySource(nativeDir) ?? throw new FileNotFoundException(
+                "the Streamline companion proxy (Native/dxgi.dll) was not found next to Shaderless"), null));
+        files.Add(new("shaderless.ini", null, IniText));
+        files.Add(new("shaderless.armed", null, armed));
+        return files;
+    }
+
+    /// <summary>The recorder that understands armed=offline-eac, or why there is none.</summary>
+    internal static string? OfflineRecorderProblem(string? nativeDir = null)
+    {
+        if (ProxySource(nativeDir) is not { } dll) return "the recorder (Native/d3d12.dll) was not found next to Shaderless";
+        return File.ReadAllBytes(dll).AsSpan().IndexOf(System.Text.Encoding.Unicode.GetBytes("offline-eac")) >= 0 ? null
+            : $"{dll} was built without offline session support: rebuild it with ./build-native.sh";
+    }
+
+    static IEnumerable<string> NativeCandidates(string name, string? nativeDir) => nativeDir != null
+        ? [Path.Combine(nativeDir, name)]
+        : [Path.Combine(AppContext.BaseDirectory, "Native", name), Path.Combine(AppContext.BaseDirectory, name)];
+
+    static string? ProxySource(string? nativeDir = null)
+    {
+        foreach (var p in NativeCandidates("d3d12.dll", nativeDir))
             if (File.Exists(p) && ShaderEngine.IsOurProxy(p)) return p;
         return null;
     }
 
-    static string? DxgiProxySource()
+    static string? DxgiProxySource(string? nativeDir = null)
     {
-        foreach (var p in new[] { Path.Combine(AppContext.BaseDirectory, "Native", "dxgi.dll"), Path.Combine(AppContext.BaseDirectory, "dxgi.dll") })
+        foreach (var p in NativeCandidates("dxgi.dll", nativeDir))
             if (File.Exists(p) && ShaderEngine.IsOurProxy(p)) return p;
         return null;
     }
@@ -357,12 +389,20 @@ public static class RecorderManager
         catch { return Shaderless.Engine.AntiCheat.None; }
     }
 
+    /// <summary>Like <see cref="DetectAntiCheat(GameInfo)"/> but for the offline preparation: <paramref name="ignore"/>
+    /// leaves one kind out, and a folder that can't be examined throws.</summary>
+    internal static Shaderless.Engine.AntiCheat DetectAntiCheat(GameInfo game, string exeDir, Shaderless.Engine.AntiCheat ignore) =>
+        Shaderless.Engine.Games.GameFiles.DetectAntiCheat(ToCore(game, exeDir), ignore: ignore);
+
+    internal static Shaderless.Engine.Game EngineGame(GameInfo game, string exeDir) => ToCore(game, exeDir);
+
     /// <summary>Attempts to automatically install the recorder on an eligible game (used when AutoRecordAllGames is enabled).
     /// Always skips games with anti-cheat or existing third-party d3d12.dll / dxgi.dll files.</summary>
     public static bool TryAutoInstall(GameInfo game)
     {
         try
         {
+            if (OfflineSessionGuard.LaunchBlockReason(game) != null) return false;
             if (IsInstalled(game)) return true;
             if (DetectAntiCheat(game) != Shaderless.Engine.AntiCheat.None) return false;
             var dir = ExeDir(game);
@@ -387,24 +427,19 @@ public static class RecorderManager
     /// and over another mod's d3d12.dll (or dxgi.dll when Streamline companion proxy is required).</summary>
     public static void Install(GameInfo game)
     {
+        if (OfflineSessionGuard.LaunchBlockReason(game) is { } waiting) throw new InvalidOperationException(waiting);
         var dir = ExeDir(game) ?? throw new InvalidOperationException($"{game.Name}: the game's exe wasn't found");
-        var src = ProxySource() ?? throw new FileNotFoundException("the recorder (Native/d3d12.dll) was not found next to Shaderless");
+        if (ProxySource() == null) throw new FileNotFoundException("the recorder (Native/d3d12.dll) was not found next to Shaderless");
         var ac = Shaderless.Engine.Games.GameFiles.DetectAntiCheat(ToCore(game, dir));
         if (ac != Shaderless.Engine.AntiCheat.None)
             throw new InvalidOperationException($"{game.Name} uses {ac}: a d3d12.dll in its folder could get the account banned. Not installing.");
         var dll = Path.Combine(dir, "d3d12.dll");
         if (File.Exists(dll) && !ShaderEngine.IsOurProxy(dll))
             throw new InvalidOperationException($"{dll} already exists and is not Shaderless's (another mod or wrapper). Not replacing it.");
-        bool needsDxgi = NeedsStreamlineCompanion(game);
-        string? dxgiSrc = null;
-        string? dxgiDll = null;
-        if (needsDxgi)
-        {
-            dxgiDll = Path.Combine(dir, "dxgi.dll");
-            if (File.Exists(dxgiDll) && !ShaderEngine.IsOurProxy(dxgiDll))
-                throw new InvalidOperationException($"{dxgiDll} already exists and is not Shaderless's (another mod or wrapper). Streamline games (sl.interposer.dll) require dxgi.dll to record D3D12 pipelines.");
-            dxgiSrc = DxgiProxySource() ?? throw new FileNotFoundException("the Streamline companion proxy (Native/dxgi.dll) was not found next to Shaderless");
-        }
+        var files = RecorderFiles(game, ArmedText);
+        var dxgiDll = Path.Combine(dir, "dxgi.dll");
+        if (files.Any(f => f.Name == "dxgi.dll") && File.Exists(dxgiDll) && !ShaderEngine.IsOurProxy(dxgiDll))
+            throw new InvalidOperationException($"{dxgiDll} already exists and is not Shaderless's (another mod or wrapper). Streamline games (sl.interposer.dll) require dxgi.dll to record D3D12 pipelines.");
         MigrateLegacyFiles(dir);
         MigrateLegacyFiles(GameDir(game.Id));
         var goverlayVars = Path.Combine(dir, "goverlay.vars");
@@ -414,11 +449,8 @@ public static class RecorderManager
         {
             try { File.Delete(goverlayVars); } catch { }
         }
-        ReplaceFileAtomically(src, dll);
-        if (needsDxgi && dxgiSrc != null && dxgiDll != null)
-        {
-            ReplaceFileAtomically(dxgiSrc, dxgiDll);
-        }
+        foreach (var f in files.Where(f => f.Source != null))
+            ReplaceFileAtomically(f.Source!, Path.Combine(dir, f.Name));
         var refStorageDir = Path.Combine(dir, "_storage_");
         if (Directory.Exists(refStorageDir))
         {
@@ -427,15 +459,21 @@ public static class RecorderManager
             var refDxgi = Path.Combine(refStorageDir, "dxgi.dll");
             if (ShaderEngine.IsOurProxy(refDxgi)) try { File.Delete(refDxgi); } catch { }
         }
-        ReplaceTextAtomically(Path.Combine(dir, "shaderless.ini"), IniText);
-        ReplaceTextAtomically(Path.Combine(dir, "shaderless.armed"), "[shaderless]\r\narmed=1\r\n");
+        foreach (var f in files.Where(f => f.Text != null))
+            ReplaceTextAtomically(Path.Combine(dir, f.Name), f.Text!);
         WriteKeys(game, dir);
         SyncWarmedFileToExeDir(game, dir);
+    }
+
+    static void ThrowIfOfflineSession(GameInfo game)
+    {
+        if (OfflineSessionGuard.BlockReason(game) is { } reason) throw new InvalidOperationException(reason);
     }
 
     /// <summary>Imports what was recorded, then removes the recorder and its files.</summary>
     public static void Uninstall(GameInfo game)
     {
+        ThrowIfOfflineSession(game);
         var dir = ExeDir(game) ?? throw new InvalidOperationException($"{game.Name}: the game's exe wasn't found");
         Import(game);
         var dll = Path.Combine(dir, "d3d12.dll");
@@ -472,6 +510,7 @@ public static class RecorderManager
     /// is not running and no external process holds shaderless.db open on Linux). Returns the pipelines added.</summary>
     public static int Import(GameInfo game, Func<GameInfo, bool>? isGameRunning = null)
     {
+        if (OfflineSessionGuard.BlockReason(game) != null) return 0;   // the session's cleanup imports it
         if (ExeDir(game) is not { } dir) return 0;
         MigrateLegacyFiles(dir);
         var inbox = new FileInfo(Path.Combine(dir, "shaderless.db"));
@@ -649,6 +688,7 @@ public static class RecorderManager
     {
         try
         {
+            if (OfflineSessionGuard.IsBlockedFolder(dir)) return;
             if (!ShaderEngine.IsOurProxy(Path.Combine(dir, "d3d12.dll"))) return;
             MigrateLegacyFiles(GameDir(game.Id));
             string src = Path.Combine(GameDir(game.Id), Recordings.WarmedFile);
@@ -986,7 +1026,7 @@ public static class RecorderManager
             InvalidateCountsCache(gameId);
             string warmedPath = Path.Combine(GameDir(gameId), Recordings.WarmedFile);
             if (File.Exists(warmedPath)) File.Delete(warmedPath);
-            if (game != null && ExeDir(game) is { } dir)
+            if (game != null && ExeDir(game) is { } dir && !OfflineSessionGuard.IsBlockedFolder(dir))
             {
                 string exeWarmed = Path.Combine(dir, Recordings.WarmedFile);
                 if (File.Exists(exeWarmed)) File.Delete(exeWarmed);

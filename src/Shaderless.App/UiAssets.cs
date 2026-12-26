@@ -427,6 +427,33 @@ public static class UiAssets
       gap: 18px;
       font-size: 13px;
     }
+    .offline-banner {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      position: sticky;
+      top: 0;
+      z-index: 50;
+    }
+    .offline-notice {
+      border: 1px solid var(--red);
+      border-radius: 8px;
+      background: #2d1214;
+      padding: 10px 14px;
+      font-size: 13px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+      margin-bottom: 10px;
+    }
+    .offline-code {
+      display: block;
+      background: #0d1117;
+      border: 1px solid var(--card-border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      overflow-wrap: anywhere;
+      user-select: all;
+    }
     .diag-source-block {
       border: 1px solid var(--card-border);
       border-radius: 8px;
@@ -854,6 +881,8 @@ public static class UiAssets
   </header>
 
   <main>
+    <div class="offline-banner" id="offline-banner"></div>
+
     <div class="update-banner" id="update-banner">
       <div style="display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--text-main);">
         <span style="font-size: 16px;">🚀</span>
@@ -904,6 +933,38 @@ public static class UiAssets
       </div>
     </div>
   </main>
+
+  <div class="modal-backdrop" id="offline-modal" onclick="if(event.target === this) closeOfflineRecord()">
+    <div class="modal-box" style="max-width: 660px;">
+      <div class="modal-header">
+        <h2 id="offline-title">Offline Record</h2>
+        <button class="btn-secondary" style="padding: 4px 10px; font-size: 12px;" onclick="closeOfflineRecord()">✕ Close</button>
+      </div>
+      <div class="modal-body" style="gap: 12px;">
+        <div class="offline-notice" style="margin: 0;">
+          <strong>Risk of ban: you use this at your own risk, with your own account.</strong> The game opens without EasyAntiCheat
+          and Shaderless puts a recorder DLL in its folder until you close it. There is no guarantee against a ban.
+        </div>
+        <ol style="padding-left: 18px; display: flex; flex-direction: column; gap: 6px;">
+          <li><strong>Put Steam in offline mode before you start</strong> (Steam menu → Go Offline).</li>
+          <li>Your save is backed up first, into Shaderless's data folder.</li>
+          <li><strong>While a session is pending, do not remove the script from the launch options</strong> and do not open the game some other way.</li>
+          <li>Play, then close the game. The game folder is restored automatically. Go back online only after that.</li>
+        </ol>
+        <div>Once per game, in Steam → Properties → Launch Options, add this <strong>before <code>%command%</code></strong> and keep what you already use
+          (only one <code>%command%</code>):</div>
+        <code class="offline-code" id="offline-option"></code>
+        <div><button class="btn-secondary btn-copy" style="padding: 5px 11px; font-size: 12px;" onclick="copyAddress(this, currentOffline.launchOption)">📋 Copy</button></div>
+        <div style="color: #d29922;">If your launch options contain a <code>bash -c '…'</code> part that swaps the game's executable
+          (<code>exec "${@/…}"</code>), <strong>remove it</strong>: it would skip EasyAntiCheat on every launch and breaks the offline session.</div>
+        <label style="display: flex; gap: 8px; align-items: flex-start;">
+          <input type="checkbox" id="offline-accept" onchange="document.getElementById('offline-start').disabled = !this.checked" />
+          <span>I understand the risk, Steam is in offline mode and the launch option is set.</span>
+        </label>
+        <div><button class="btn-primary" id="offline-start" disabled onclick="startOfflineRecord()">⏺ Start offline session</button></div>
+      </div>
+    </div>
+  </div>
 
   <div class="modal-backdrop" id="diag-modal" onclick="if(event.target === this) closeDiagnose()">
     <div class="modal-box">
@@ -1353,6 +1414,70 @@ public static class UiAssets
       }
     }
 
+    let currentOffline = { appIds: [], launchOption: '', sessions: [] };
+    let offlineGameId = null;
+
+    // games an offline session can be recorded for
+    function isOfflineCapable(g) {
+      return g.antiCheat === 'EasyAntiCheat' && getGameSourceKey(g) === 'steam' && !g.isFlatpak && currentOffline.appIds.includes(g.id);
+    }
+
+    function offlineSessionOf(g) {
+      return getGameSourceKey(g) === 'steam' && !g.isFlatpak
+        ? currentOffline.sessions.find(s => s.appId === g.id && s.kind !== 'expired')
+        : undefined;
+    }
+
+    function openOfflineRecord(id) {
+      const g = (currentGames || []).find(x => x.id === id);
+      if (!g) return;
+      offlineGameId = id;
+      document.getElementById('offline-title').textContent = `Offline Record: ${g.name}`;
+      document.getElementById('offline-option').textContent = currentOffline.launchOption;
+      // confirmed again for every session
+      document.getElementById('offline-accept').checked = false;
+      document.getElementById('offline-start').disabled = true;
+      document.getElementById('offline-modal').style.display = 'flex';
+    }
+
+    function closeOfflineRecord() {
+      document.getElementById('offline-modal').style.display = 'none';
+    }
+
+    function startOfflineRecord() {
+      if (!offlineGameId || !document.getElementById('offline-accept').checked) return;
+      document.getElementById('offline-start').disabled = true;
+      post({ action: 'offline-record', gameId: offlineGameId, confirmed: true });
+      closeOfflineRecord();
+    }
+
+    function dismissOfflineNotice(appId) {
+      post({ action: 'dismiss-offline-notice', appId });
+    }
+
+    function offlineBannerHtml() {
+      const nameOf = id => ((currentGames || []).find(g => g.id === id) || {}).name || `AppId ${id}`;
+      return currentOffline.sessions.map(s => {
+        if (s.kind === 'waiting') {
+          return `<div class="offline-notice"><strong>${escapeHtml(nameOf(s.appId))}:</strong> ${escapeHtml(s.reason)}</div>`;
+        }
+        if (s.kind === 'expired') {
+          return `<div class="offline-notice"><strong>${escapeHtml(nameOf(s.appId))}:</strong> ${escapeHtml(s.reason)}
+            <div>Add this before %command%: <code class="offline-code">${escapeHtml(currentOffline.launchOption)}</code></div>
+            <button class="btn-secondary" style="padding: 4px 10px; font-size: 12px;" onclick="dismissOfflineNotice('${escapeHtml(s.appId)}')">Dismiss</button></div>`;
+        }
+        const title = s.kind === 'active' ? 'Offline session in progress' : 'Offline session pending: the game folder is not restored';
+        return `<div class="offline-notice"><strong>${title} — ${escapeHtml(nameOf(s.appId))}</strong>
+          <div>${escapeHtml(s.reason)}</div>
+          <div>Command: <code class="offline-code">${escapeHtml(s.command)}</code></div>
+          <div><strong>Do not open the game and do not remove the script from its launch options until this is solved.</strong></div></div>`;
+      }).join('');
+    }
+
+    function renderOfflineBanner() {
+      document.getElementById('offline-banner').innerHTML = offlineBannerHtml();
+    }
+
     function scanGames() {
       const btn = document.getElementById('btn-rescan');
       if (btn) btn.innerText = '🔄 Scanning...';
@@ -1517,19 +1642,20 @@ public static class UiAssets
           closeMaxCacheDropdown();
           return;
         }
-        const anyModalOpen = ['diag-modal', 'settings-modal', 'support-modal', 'welcome-modal']
+        const anyModalOpen = ['diag-modal', 'settings-modal', 'support-modal', 'welcome-modal', 'offline-modal']
           .some(id => document.getElementById(id)?.style.display === 'flex');
         if (anyModalOpen) {
           closeDiagnose();
           closeSettings();
           closeSupport();
           closeWelcome();
+          closeOfflineRecord();
         } else if (searchQuery && searchQuery.length > 0) {
           clearSearch();
           document.getElementById('search-input')?.blur();
         }
       } else if (e.key === '/' && document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'TEXTAREA') {
-        const anyModalOpen = ['diag-modal', 'settings-modal', 'support-modal', 'welcome-modal']
+        const anyModalOpen = ['diag-modal', 'settings-modal', 'support-modal', 'welcome-modal', 'offline-modal']
           .some(id => document.getElementById(id)?.style.display === 'flex');
         if (!anyModalOpen) {
           e.preventDefault();
@@ -1764,6 +1890,8 @@ public static class UiAssets
         `;
       }
 
+      if (state.offline) currentOffline = state.offline;
+
       if (state.games) {
         currentGames = state.games;
         for (const g of currentGames) {
@@ -1775,6 +1903,7 @@ public static class UiAssets
         }
         renderGames();
       }
+      renderOfflineBanner();
     }
 
     const recentProgress = {};
@@ -1909,7 +2038,16 @@ public static class UiAssets
         const cacheSizeLabel = formatBytes(g.cacheSizeBytes);
         const newRecBadge = g.newRecordedPsos > 0 ? ` <span style="color: #d29922;">(+${g.newRecordedPsos.toLocaleString()} new)</span>` : '';
         const cardNote = (isCached || isStale) ? g.compileNote : g.readinessNote;
-        const acBlocksRecord = needsRecordFirst && g.readinessNote && g.readinessNote.toLowerCase().includes('blocks ● record');
+        // An installed recorder keeps its button even with anti-cheat: turning it off removes files from the game's folder
+        const acBlocksRecord = !!g.antiCheat && !g.recorderInstalled;
+        const offlineSession = offlineSessionOf(g);
+        const acBlockedButtonHtml = isOfflineCapable(g)
+          ? `<button class="btn-primary" style="padding: 7px 12px; font-size: 12px; background-color: #8957e5; border-color: rgba(240, 246, 252, 0.15);" onclick="openOfflineRecord('${g.id}')"${isRunning ? ' disabled title="Close the game first"' : ' title="Record pipelines in an offline session, without EasyAntiCheat (at your own risk)"'}>
+                   ⏺ Offline Record
+                 </button>`
+          : `<button class="btn-secondary" style="padding: 7px 12px; font-size: 12px; opacity: 0.65; cursor: not-allowed;" disabled title="${escapeHtml(`${g.antiCheat} blocks Record: a d3d12.dll in the game folder could get the account banned`)}">
+                   ⛔ Anti-Cheat Blocks Record
+                 </button>`;
         const defaultLaunchTitle = (needsRecordFirst && g.recorderInstalled)
           ? `Recorder is active — launch ${g.name} via ${sourceName} and play ~5 minutes to capture pipelines`
           : `Launch ${g.name} via ${sourceName}`;
@@ -1924,11 +2062,13 @@ public static class UiAssets
           </button>`;
         const compileDisabledAttr = isRunning ? ' disabled title="Close the game before compiling shaders"' : '';
         const recordDisabledAttr = isRunning ? ' disabled title="Close the game before changing Record mode"' : '';
-        const actionButtonsHtml = needsRecordFirst
+        const actionButtonsHtml = offlineSession
+          ? `<button class="btn-secondary" style="padding: 7px 12px; font-size: 12px; opacity: 0.65; cursor: not-allowed;" disabled title="${escapeHtml(offlineSession.reason)}">
+               ${offlineSession.kind === 'waiting' ? '⏳ Waiting for Steam' : '⛔ Offline Session Pending'}
+             </button>`
+          : needsRecordFirst
           ? (acBlocksRecord
-              ? `<button class="btn-secondary" style="padding: 7px 12px; font-size: 12px; opacity: 0.65; cursor: not-allowed;" disabled title="${escapeHtml(g.readinessNote || '')}">
-                   ⛔ Anti-Cheat Blocks Record
-                 </button>
+              ? `${acBlockedButtonHtml}
                  ${playButtonHtml}`
               : (g.recorderInstalled
                   ? `<button class="btn-secondary" style="padding: 7px 12px; font-size: 12px; border-color: #bc8cff; color: #bc8cff;" onclick="toggleRecorder('${g.id}', this)"${isRunning ? recordDisabledAttr : ' title="Recorder is installed — click to turn Record mode off"'}>
@@ -1939,9 +2079,9 @@ public static class UiAssets
                        ⏺ Enable Record
                      </button>
                      ${playButtonHtml}`))
-          : `<button class="btn-secondary" style="padding: 7px 12px; font-size: 12px; ${g.recorderInstalled ? 'border-color: #bc8cff; color: #bc8cff;' : ''}" onclick="toggleRecorder('${g.id}', this)"${isRunning ? recordDisabledAttr : ' title="Record mode: a d3d12.dll next to the game records every pipeline it creates while you play, so the next compile covers exactly what the game uses"'}>
+          : `${acBlocksRecord ? acBlockedButtonHtml : `<button class="btn-secondary" style="padding: 7px 12px; font-size: 12px; ${g.recorderInstalled ? 'border-color: #bc8cff; color: #bc8cff;' : ''}" onclick="toggleRecorder('${g.id}', this)"${isRunning ? recordDisabledAttr : ' title="Record mode: a d3d12.dll next to the game records every pipeline it creates while you play, so the next compile covers exactly what the game uses"'}>
                ${g.recorderInstalled ? '⏺ Recording (on)' : '⏺ Record'}
-             </button>
+             </button>`}
              ${(g.recordedPsos > 0) ? `<button class="btn-recorded btn-recorded-only" onclick="compileGame('${g.id}', true)"${isRunning ? compileDisabledAttr : ` title="Compile only your ${g.recordedPsos.toLocaleString()} recorded gameplay pipelines — skips scanning/generating static archive permutations (much faster on large games)"`}>
                🎯 Recorded Only
              </button>` : ''}
