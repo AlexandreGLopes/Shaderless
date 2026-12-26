@@ -32,6 +32,9 @@ public enum CacheState
     Compiling
 }
 
+/// <summary>Counts are of shaders, over the driver folders that have something compiled.</summary>
+public sealed record CacheApplyInfo(long CompiledBytes, long New, long Common, long OnlyGame, bool HasBackup, string? Problem = null);
+
 public record GameInfo(
     string Id,
     string Name,
@@ -59,7 +62,8 @@ public record GameInfo(
     string? LauncherRunner = null,       // Heroic store runner ("legendary", "sideload", "gog", "nile"), Lutris slug, or Manual runner path
     string? LaunchCommand = null,        // Manual game optional custom shell launch command (B4)
     bool IsRunning = false,              // true when the game's executable is currently running in /proc
-    string? AntiCheat = null             // the anti-cheat in the game's folder (e.g. "EasyAntiCheat"), which blocks Record; null when none
+    string? AntiCheat = null,            // the anti-cheat in the game's folder (e.g. "EasyAntiCheat"), which blocks Record; null when none
+    CacheApplyInfo? CacheApply = null    // native Steam on Mesa: the separately compiled cache against the game's
 )
 {
     public string RawId => Id.StartsWith("flatpak_", StringComparison.OrdinalIgnoreCase) ? Id["flatpak_".Length..] : Id;

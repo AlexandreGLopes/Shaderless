@@ -1,5 +1,6 @@
 using Shaderless.Core.Drivers;
 using Shaderless.Core.Models;
+using Shaderless.Core.Pipelines;
 using System.Text.Json;
 
 namespace Shaderless.Core.Games;
@@ -236,7 +237,27 @@ public class GameManager
                 DateTime? compiledAt;
                 string? staleReason = null;
 
-                if (cacheBytes > 0 && ProtonRunner.HasShaderlessCompiledArtifacts(g))
+                // native Steam on Mesa: what Shaderless compiled lives apart from the game's cache
+                string? compiledPath = CompiledCache.Applies(g, driverBackend is MesaBackend) ? CompiledCache.PathFor(g.RawId) : null;
+                CacheApplyInfo? apply = null;
+                long stateBytes = cacheBytes;
+                if (compiledPath != null)
+                {
+                    try
+                    {
+                        CompiledCache.Recover(g);
+                        apply = CompiledCache.Summarize(g);
+                        stateBytes = File.Exists(Path.Combine(compiledPath, ShaderCompilerCoordinator.IncompleteMarker))
+                            ? 0 : CompiledCache.Stats(g.RawId).Bytes;
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                    {
+                        CrashLogger.LogException(e, "Compiled cache state");
+                        stateBytes = 0;
+                    }
+                }
+
+                if (stateBytes > 0 && ProtonRunner.HasShaderlessCompiledArtifacts(g, compiledCachePath: compiledPath))
                 {
                     string currentProton = ProtonRunner.GetProtonStamp(g);
                     string currentBuild = ProtonRunner.GetGameBuildStamp(g);
@@ -261,7 +282,7 @@ public class GameManager
                             currentBuild,
                             rec.CompiledAt)
                             ?? RecorderManager.GetWarmedStampMismatchReason(g.Id, currentDriverVersion, currentProton)
-                            ?? ProtonRunner.GetRuntimeCacheStampMismatchReason(g)
+                            ?? ProtonRunner.GetRuntimeCacheStampMismatchReason(g, compiledCachePath: compiledPath)
                             ?? (driverBackend.Vendor == GpuVendor.Nvidia && ProtonRunner.IsNvidiaCacheTruncated(g) ? "cache truncated" : null);
 
                         state = staleReason != null ? CacheState.Outdated : CacheState.Cached;
@@ -284,7 +305,7 @@ public class GameManager
                     else
                     {
                         staleReason = RecorderManager.GetWarmedStampMismatchReason(g.Id, currentDriverVersion, currentProton)
-                                   ?? ProtonRunner.GetRuntimeCacheStampMismatchReason(g)
+                                   ?? ProtonRunner.GetRuntimeCacheStampMismatchReason(g, compiledCachePath: compiledPath)
                                    ?? (driverBackend.Vendor == GpuVendor.Nvidia && ProtonRunner.IsNvidiaCacheTruncated(g) ? "cache truncated" : null);
                         state = staleReason != null ? CacheState.Outdated : CacheState.Cached;
                         compiledCount = g.TotalShadersEstimated;
@@ -337,6 +358,8 @@ public class GameManager
                         RecorderManager.Import(g);   // a finished session's inbox (never imported while the game runs)
                     }
                     (recorded, newRecorded) = RecorderManager.GetRecordedAndUnwarmedCounts(g);
+                    // keys warmed into another destination don't count
+                    if (compiledPath != null && state == CacheState.NeedsCompilation) newRecorded = recorded;
                 }
                 catch { }
 
@@ -376,7 +399,8 @@ public class GameManager
                     NeedsRecordingFirst = needsRecordingFirst,
                     ReadinessNote = readinessNote,
                     IsRunning = isRunning,
-                    AntiCheat = AntiCheatName(g)
+                    AntiCheat = AntiCheatName(g),
+                    CacheApply = apply
                 };
             });
 
@@ -406,6 +430,7 @@ public class GameManager
                 RecorderManager.Import(g);
             }
             (recorded, newRecorded) = RecorderManager.GetRecordedAndUnwarmedCounts(g);
+            if (g.CacheApply != null && g.State == CacheState.NeedsCompilation) newRecorded = recorded;
         }
         catch { }
 
@@ -470,6 +495,13 @@ public class GameManager
             plannerVersion,
             recordedOnly);
         SaveStates(states);
+    }
+
+    /// <summary>Drops the record of a compile whose cache is gone.</summary>
+    public void ForgetCompiled(string gameId)
+    {
+        var states = LoadStates();
+        if (states.Remove(gameId)) SaveStates(states);
     }
 
     public bool IsSavedAsRecordedOnly(string gameId)

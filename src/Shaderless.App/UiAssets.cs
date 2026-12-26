@@ -445,6 +445,10 @@ public static class UiAssets
       overflow-wrap: anywhere;
       margin-bottom: 10px;
     }
+    .offline-notice.offline-notice-active {
+      border-color: var(--card-border);
+      background: #0d1117;
+    }
     .offline-code {
       display: block;
       background: #0d1117;
@@ -1466,8 +1470,11 @@ public static class UiAssets
             <div>Add this before %command%: <code class="offline-code">${escapeHtml(currentOffline.launchOption)}</code></div>
             <button class="btn-secondary" style="padding: 4px 10px; font-size: 12px;" onclick="dismissOfflineNotice('${escapeHtml(s.appId)}')">Dismiss</button></div>`;
         }
-        const title = s.kind === 'active' ? 'Offline session in progress' : 'Offline session pending: the game folder is not restored';
-        return `<div class="offline-notice"><strong>${title} — ${escapeHtml(nameOf(s.appId))}</strong>
+        // a session with the game open or closing is normal: neutral, nothing to run
+        if (s.kind === 'active') {
+          return `<div class="offline-notice offline-notice-active"><strong>${escapeHtml(nameOf(s.appId))}:</strong> Offline session running. Close the game when you are done; the folder is restored automatically in a few seconds.</div>`;
+        }
+        return `<div class="offline-notice"><strong>Offline session pending: the game folder is not restored — ${escapeHtml(nameOf(s.appId))}</strong>
           <div>${escapeHtml(s.reason)}</div>
           <div>Command: <code class="offline-code">${escapeHtml(s.command)}</code></div>
           <div><strong>Do not open the game and do not remove the script from its launch options until this is solved.</strong></div></div>`;
@@ -1706,17 +1713,57 @@ public static class UiAssets
     }
 
     function clearCache() {
-      if (confirm('Purge ALL compiled shaders from GPU driver and Steam game caches?\n\nThis will reset cache for all games to 0 B.')) {
+      const keepsSteam = (currentGames || []).some(g => g.cacheApply);
+      if (confirm(keepsSteam
+          ? 'Purge the GPU driver cache and everything Shaderless compiled?\n\nSteam games keep the cache Steam and the game use.'
+          : 'Purge ALL compiled shaders from GPU driver and Steam game caches?\n\nThis will reset cache for all games to 0 B.')) {
         for (const k of Object.keys(recentProgress)) delete recentProgress[k];
         post({ action: 'clear-all' });
       }
     }
 
     function clearGameCache(id, name) {
-      if (confirm(`Delete on-disk shader cache for "${name}"?\n\nThis will reset the game's shader status to Needs Pre-Compilation (0 B).`)) {
+      const compiledApart = !!((currentGames || []).find(g => g.id === id) || {}).cacheApply;
+      if (confirm(compiledApart
+          ? `Delete what Shaderless compiled for "${name}"?\n\nThe game's Steam cache and the backups are kept.`
+          : `Delete on-disk shader cache for "${name}"?\n\nThis will reset the game's shader status to Needs Pre-Compilation (0 B).`)) {
         delete recentProgress[id];
         post({ action: 'clear-game', gameId: id });
       }
+    }
+
+    function stopCompile(id, btn) {
+      if (btn) { btn.disabled = true; btn.innerText = 'Stopping...'; }
+      post({ action: 'stop', gameId: id });
+    }
+
+    function cacheAction(action, id, yes = false) {
+      post({ action, gameId: id, yes });
+    }
+
+    // counts of the compiled cache against the game's, and what can be done about it
+    function cacheApplyHtml(g) {
+      const c = g.cacheApply;
+      if (!c || (!c.compiledBytes && !c.hasBackup)) return '';
+      const busy = g.isRunning ? ' disabled title="Close the game first"' : '';
+      const button = (cls, action, label) => `<button class="${cls} btn-cache" style="padding: 5px 11px; font-size: 12px;" onclick="cacheAction('${action}', '${g.id}')"${busy}>${label}</button>`;
+      const n = v => (v || 0).toLocaleString();
+      let text = '';
+      if (c.problem) text = `The game's cache can't be read: ${c.problem}`;
+      else if (c.compiledBytes && (c.new || c.common || c.onlyGame)) {
+        text = c.new
+          ? `${n(c.new)} new, ${n(c.common)} already in the game's cache, ${n(c.onlyGame)} only in the game's`
+          : 'Nothing new: the game already has all of these';
+      }
+      const comparable = !c.problem && c.compiledBytes && (c.new || c.common || c.onlyGame);
+      return `<div class="cache-apply" style="display: flex; flex-direction: column; gap: 6px; font-size: 12px;">
+          ${text ? `<span>${escapeHtml(text)}</span>` : ''}
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            ${comparable && c.new ? button('btn-primary', 'cache-add', 'Add to Game') : ''}
+            ${comparable ? button('btn-secondary', 'cache-replace', 'Replace') : ''}
+            ${c.hasBackup ? button('btn-secondary', 'cache-undo', 'Undo') : ''}
+          </div>
+        </div>`;
     }
 
     function formatBytes(bytes) {
@@ -1757,6 +1804,22 @@ public static class UiAssets
             const idx = currentGames.findIndex(g => g.id === msg.game.id);
             if (idx >= 0) currentGames[idx] = msg.game;
             renderGames();
+          }
+        } else if (msg.type === 'offline') {
+          currentOffline.sessions = msg.sessions || [];
+          renderGames();
+          renderOfflineBanner();
+        } else if (msg.type === 'confirm-compile') {
+          const estimate = msg.estimate ? `It should take ${msg.estimate}, at the last measured speed.` : 'The time left is shown once compiling has a measured speed.';
+          const accepted = confirm(`Re-compile "${msg.gameName}"?\n\n${msg.count.toLocaleString()} pipelines to compile. ${estimate}`);
+          post({ action: 'confirm-compile', gameId: msg.gameId, accepted });
+        } else if (msg.type === 'cache-result') {
+          if (msg.status === 'NeedsConfirmation') {
+            if (confirm(`${msg.message}\n\nGo ahead?`)) cacheAction(msg.action, msg.gameId, true);
+          } else {
+            // the finished compile's "not applied" no longer describes the card
+            delete recentProgress[msg.gameId];
+            if (msg.status !== 'Done') alert(msg.message);
           }
         } else if (msg.type === 'diagnostics') {
           renderDiagnostics(msg.report);
@@ -1897,7 +1960,7 @@ public static class UiAssets
         for (const g of currentGames) {
           const prev = recentProgress[g.id];
           const isCached = g.state === 1 || g.state === 'Cached';
-          if (prev && prev.isComplete && !prev.failed && !isCached) {
+          if (prev && prev.isComplete && !prev.failed && !prev.stopped && !isCached) {
             delete recentProgress[g.id];
           }
         }
@@ -1919,9 +1982,11 @@ public static class UiAssets
       const isCardRunning = card.dataset.running === '1';
 
       pBox.style.display = 'flex';
+      const stopBtn = card.querySelector('.btn-stop');
+      if (stopBtn) stopBtn.style.display = p.isComplete ? 'none' : '';
       pFill.style.width = `${p.percentage}%`;
-      const actionColor = p.failed ? '#f85149' : (p.isComplete ? (p.cacheVerified === false ? '#d29922' : '#3fb950') : '');
-      const rightLabel = p.isComplete ? (p.failed ? '✗ Failed' : '✓ Done') : `${p.percentage}%`;
+      const actionColor = p.failed ? '#f85149' : (p.isComplete ? (p.stopped || p.notApplied || p.cacheVerified === false ? '#d29922' : '#3fb950') : '');
+      const rightLabel = p.isComplete ? (p.failed ? '✗ Failed' : (p.stopped ? 'Stopped' : '✓ Done')) : `${p.percentage}%`;
       pText.innerHTML = '';
       const leftSpan = document.createElement('span');
       leftSpan.style.cssText = 'flex: 1; min-width: 0; overflow-wrap: anywhere;' + (actionColor ? ` color: ${actionColor};` : '');
@@ -1942,6 +2007,13 @@ public static class UiAssets
         if (p.failed) {
           pStatus.className = 'status-pill status-uncompiled';
           pStatus.innerText = 'Action Needed';
+        } else if (p.stopped) {
+          pStatus.className = 'status-pill status-uncompiled';
+          pStatus.innerText = 'Stopped';
+        } else if (p.notApplied) {
+          pStatus.className = 'status-pill status-stale';
+          pStatus.innerText = 'Compiled, not applied';
+          if (btn) btn.innerText = '⚡ Re-Compile';
         } else if (p.cacheVerified === false) {
           pStatus.className = 'status-pill status-uncompiled';
           pStatus.innerText = "Couldn't Confirm";
@@ -2005,9 +2077,12 @@ public static class UiAssets
         const isCached = g.state === 1 || g.state === 'Cached';
         const isStale = g.state === 2 || g.state === 'Outdated';
         const needsRecordFirst = !isCached && !isStale && !!g.needsRecordingFirst;
-        const statusClass = isRunning ? 'status-running' : (isCached ? 'status-cached' : (isStale ? 'status-stale' : 'status-uncompiled'));
+        const apply = g.cacheApply;
+        const notApplied = isCached && !!apply && (apply.new > 0 || !!apply.problem);
+        const statusClass = isRunning ? 'status-running' : (notApplied ? 'status-stale' : (isCached ? 'status-cached' : (isStale ? 'status-stale' : 'status-uncompiled')));
         const statusLabel = isRunning
           ? '🟢 Running'
+          : notApplied ? 'Compiled, not applied'
           : (isCached
               ? (g.newRecordedPsos > 0 ? `Cached (+${g.newRecordedPsos.toLocaleString()} new)` : (g.compileNote ? 'Cached (Partial)' : 'Cached (Ready)'))
               : (isStale
@@ -2064,7 +2139,7 @@ public static class UiAssets
         const recordDisabledAttr = isRunning ? ' disabled title="Close the game before changing Record mode"' : '';
         const actionButtonsHtml = offlineSession
           ? `<button class="btn-secondary" style="padding: 7px 12px; font-size: 12px; opacity: 0.65; cursor: not-allowed;" disabled title="${escapeHtml(offlineSession.reason)}">
-               ${offlineSession.kind === 'waiting' ? '⏳ Waiting for Steam' : '⛔ Offline Session Pending'}
+               ${offlineSession.kind === 'waiting' ? '⏳ Waiting for Steam' : (offlineSession.kind === 'active' ? '🎮 Offline Session Running' : '⛔ Offline Session Pending')}
              </button>`
           : needsRecordFirst
           ? (acBlocksRecord
@@ -2118,6 +2193,13 @@ public static class UiAssets
               <strong style="${g.recordedPsos > 0 ? 'color: #bc8cff;' : ''}">${(g.recordedPsos || 0).toLocaleString()}${newRecBadge}${g.recorderInstalled ? ' • recording' : ''}</strong>
             </div>
 
+            ${apply && apply.compiledBytes ? `
+            <div class="meta-row">
+              <span>Compiled by Shaderless:</span>
+              <strong>${formatBytes(apply.compiledBytes)}</strong>
+            </div>` : ''}
+            ${cacheApplyHtml(g)}
+
             ${cardNote ? `
             <div class="meta-row" style="justify-content: flex-start; color: #d29922; font-size: 12px; line-height: 1.4;" title="${escapeHtml(cardNote)}">
               <span>⚠ ${escapeHtml(cardNote)}</span>
@@ -2129,7 +2211,8 @@ public static class UiAssets
             </div>
 
             <div class="card-actions" style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end;">
-              ${g.cacheSizeBytes > 0 ? `
+              <button class="btn-secondary btn-stop" style="padding: 7px 12px; font-size: 12px; display: none;" onclick="stopCompile('${g.id}', this)">⏹ Stop</button>
+              ${(apply ? apply.compiledBytes > 0 : g.cacheSizeBytes > 0) ? `
               <button class="btn-danger" style="padding: 7px 12px; font-size: 12px;" onclick="clearGameCache('${g.id}', '${g.name.replace(/'/g, "\\'")}')"${isRunning ? ' disabled title="Close the game before clearing its shader cache"' : ' title="Delete compiled shader cache on disk for this game"'}>
                 🗑️ Clear Cache
               </button>` : ''}

@@ -65,11 +65,17 @@ git clone https://github.com/cyberps96/Shaderless.git
 cd Shaderless
 ./run-gui.sh          # the app
 ./install-desktop.sh  # optional: adds Shaderless (with its icon) to your app menu and desktop
-./run-cli.sh status   # or the command line: status, list, diagnose, logs, settings, play "<game>", record "<game>", compile "<game>" [--recorded-only], compile-all, clear "<game>", clear-all
+./run-cli.sh status   # or the command line: status, list, diagnose, logs, settings, play "<game>", record "<game>", compile "<game>" [--recorded-only], compile-all, cache-compare "<game>", cache-add "<game>", cache-replace "<game>", cache-undo "<game>", clear "<game>", clear-all
 ```
 
 The three Windows-side helpers (`d3d12.dll` recorder, `dxgi.dll` Streamline companion loader, `shaderless_warm.exe` warmer) are prebuilt in
-`src/Shaderless.Core/Native/`. To rebuild them from source you need mingw-w64, then run `./build-native.sh`.
+`src/Shaderless.Core/Native/`, so using Shaderless never needs a compiler.
+
+If you change their sources, `./build-native.sh` rebuilds all three with your mingw-w64, or only the ones you name
+(`recorder`, `dxgi`, `warmer`). The recorder needs recent DirectX 12 headers; where the distribution's mingw-w64 is too old
+(the script says so), `./build-native.sh --container [target...]` builds in an Arch Linux container with docker or podman,
+which downloads the image and compiler. In both cases a binary is only replaced when the build passes and each DLL exports
+exactly what its `.def` lists.
 
 ## How to use it
 

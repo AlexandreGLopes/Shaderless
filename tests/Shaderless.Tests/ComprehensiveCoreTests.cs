@@ -200,10 +200,11 @@ public class ComprehensiveCoreTests
     [TestMethod]
     public async Task Test_DriverBackend_ClearGameCache_RemovesTargetCache()
     {
-        var backend = await DriverDetector.DetectActiveBackendAsync();
-        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        // NVIDIA keeps clearing the Steam cache; on Mesa a native Steam game only clears what Shaderless compiled (CacheApplyTests)
+        var backend = new NvidiaBackend();
         string fakeAppId = "9999999";
-        string fakeCacheDir = Path.Combine(home, ".local", "share", "Steam", "steamapps", "shadercache", fakeAppId, "nvidiav1");
+        string rootAppDir = ProtonRunner.GetSteamShaderCachePath(fakeAppId);
+        string fakeCacheDir = Path.Combine(rootAppDir, "nvidiav1");
         Directory.CreateDirectory(fakeCacheDir);
         string fakeFile = Path.Combine(fakeCacheDir, "test_shader.bin");
         await File.WriteAllBytesAsync(fakeFile, new byte[1024 * 64]);
@@ -225,7 +226,6 @@ public class ComprehensiveCoreTests
         }
         finally
         {
-            string rootAppDir = Path.Combine(home, ".local", "share", "Steam", "steamapps", "shadercache", fakeAppId);
             if (Directory.Exists(rootAppDir))
             {
                 try { Directory.Delete(rootAppDir, true); } catch { }
@@ -1143,6 +1143,8 @@ public class ComprehensiveCoreTests
             string protonBin = CreateFakeProtonWithDualLatencyDlls(compatToolDir, "proton-cachyos-slr");
 
             Directory.CreateDirectory(Path.Combine(steamRoot, "config"));
+            // a Steam folder is only a root with its library list
+            File.WriteAllText(Path.Combine(steamRoot, "config", "libraryfolders.vdf"), "\"libraryfolders\"\n{\n}");
             File.WriteAllText(Path.Combine(steamRoot, "config", "config.vdf"), """
                 "InstallConfigStore"
                 {

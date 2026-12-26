@@ -27,57 +27,73 @@ public class ProtonRunner
         return false;
     }
 
+    /// <summary>A Steam folder has its library list. A "Steam" folder with only a shadercache in it (what older versions
+    /// created) is not one.</summary>
+    public static bool IsSteamRoot(string dir) =>
+        File.Exists(Path.Combine(dir, "steamapps", "libraryfolders.vdf")) ||
+        File.Exists(Path.Combine(dir, "config", "libraryfolders.vdf"));
+
+    private static string[] SteamRootCandidates(string home, string? xdgDataHome) =>
+    [
+        Path.Combine(Shaderless.Core.AppPaths.GetXdgDataHome(home, xdgDataHome), "Steam"),
+        Path.Combine(home, ".local", "share", "Steam"),
+        Path.Combine(home, ".steam", "steam"),
+        Path.Combine(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam")
+    ];
+
     public static string ResolveSteamRoot(string? gameId = null, string? installPath = null, string? prefixPath = null)
     {
         string flatpakSteam = Path.Combine(HomeDir, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam");
-        if (IsFlatpakGame(gameId, installPath, prefixPath) && Directory.Exists(flatpakSteam))
+        if (IsFlatpakGame(gameId, installPath, prefixPath) && IsSteamRoot(flatpakSteam))
         {
             return flatpakSteam;
         }
 
-        string xdgSteam = Path.Combine(Shaderless.Core.AppPaths.GetXdgDataHome(HomeDir), "Steam");
-        string localSteam = Path.Combine(HomeDir, ".local", "share", "Steam");
-        string dotSteam = Path.Combine(HomeDir, ".steam", "steam");
-
-        foreach (var candidate in new[] { xdgSteam, localSteam, dotSteam, flatpakSteam })
-        {
-            if (Directory.Exists(candidate))
-                return candidate;
-        }
-
-        return localSteam;
+        return SteamRootCandidates(HomeDir, null).FirstOrDefault(IsSteamRoot)
+            ?? Path.Combine(HomeDir, ".local", "share", "Steam");
     }
 
     public static IReadOnlyList<string> GetAllSteamRoots(string? homeDir = null, string? xdgDataHome = null)
     {
-        string home = homeDir ?? HomeDir;
-        var candidates = new[]
-        {
-            Path.Combine(Shaderless.Core.AppPaths.GetXdgDataHome(home, xdgDataHome), "Steam"),
-            Path.Combine(home, ".local", "share", "Steam"),
-            Path.Combine(home, ".steam", "steam"),
-            Path.Combine(home, ".var", "app", "com.valvesoftware.Steam", ".local", "share", "Steam")
-        };
-
         var result = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var c in candidates)
+        foreach (var c in SteamRootCandidates(homeDir ?? HomeDir, xdgDataHome))
         {
-            if (!Directory.Exists(c)) continue;
-            string canonical = Shaderless.Core.AppPaths.GetCanonicalPath(c);
-            if (seen.Add(canonical))
+            if (IsSteamRoot(c) && seen.Add(Shaderless.Core.AppPaths.GetCanonicalPath(c)))
                 result.Add(c);
         }
         return result;
     }
 
-    public static IReadOnlyList<string> GetAllSteamShaderCacheRoots()
+    /// <summary>The root and every library its libraryfolders.vdf lists.</summary>
+    public static IReadOnlyList<string> GetSteamLibraries(string steamRoot)
+    {
+        var result = new List<string> { steamRoot };
+        var seen = new HashSet<string>(StringComparer.Ordinal) { Shaderless.Core.AppPaths.GetCanonicalPath(steamRoot) };
+        foreach (var vdf in new[] { "steamapps", "config" }.Select(d => Path.Combine(steamRoot, d, "libraryfolders.vdf")))
+        {
+            try
+            {
+                if (!File.Exists(vdf)) continue;
+                foreach (Match m in Regex.Matches(File.ReadAllText(vdf), @"""path""\s+""([^""]+)"""))
+                {
+                    string library = m.Groups[1].Value.Replace(@"\\", "/");
+                    if (Directory.Exists(library) && seen.Add(Shaderless.Core.AppPaths.GetCanonicalPath(library)))
+                        result.Add(library);
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        return result;
+    }
+
+    public static IReadOnlyList<string> GetAllSteamShaderCacheRoots(string? homeDir = null, string? xdgDataHome = null)
     {
         var result = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var root in GetAllSteamRoots())
+        foreach (var library in GetAllSteamRoots(homeDir, xdgDataHome).SelectMany(GetSteamLibraries))
         {
-            string sc = Path.Combine(root, "steamapps", "shadercache");
+            string sc = Path.Combine(library, "steamapps", "shadercache");
             if (!Directory.Exists(sc)) continue;
             string canonical = Shaderless.Core.AppPaths.GetCanonicalPath(sc);
             if (seen.Add(canonical))
@@ -86,11 +102,29 @@ public class ProtonRunner
         return result;
     }
 
-    public static string GetSteamShaderCachePath(string gameId, string? installPath = null, string? prefixPath = null)
+    /// <summary>The library of <c>&lt;library&gt;/steamapps/common/&lt;folder&gt;</c>, null for any other shape.</summary>
+    private static string? LibraryOfInstall(string? installPath)
     {
-        string steamRoot = ResolveSteamRoot(gameId, installPath, prefixPath);
+        if (string.IsNullOrEmpty(installPath)) return null;
+        var common = Directory.GetParent(Path.TrimEndingDirectorySeparator(installPath));
+        return common is { Name: "common", Parent: { Name: "steamapps", Parent: { } library } } ? library.FullName : null;
+    }
+
+    /// <summary>Where Steam keeps a game's shader cache: in the library the game is installed in.</summary>
+    public static string GetSteamShaderCachePath(
+        string gameId, string? installPath = null, string? prefixPath = null, string? homeDir = null, string? xdgDataHome = null)
+    {
         string rawId = GetRawGameId(gameId);
-        return Path.Combine(steamRoot, "steamapps", "shadercache", rawId);
+        string? library = LibraryOfInstall(installPath);
+        if (library == null)
+        {
+            var roots = GetAllSteamRoots(homeDir, xdgDataHome)
+                .OrderByDescending(r => IsFlatpakGame(gameId, installPath, prefixPath) == r.Contains("/.var/app/", StringComparison.Ordinal));
+            library = roots.SelectMany(GetSteamLibraries)
+                .FirstOrDefault(l => File.Exists(Path.Combine(l, "steamapps", $"appmanifest_{rawId}.acf")));
+        }
+        library ??= ResolveSteamRoot(gameId, installPath, prefixPath);
+        return Path.Combine(library, "steamapps", "shadercache", rawId);
     }
 
     public static string GetNonSteamShaderCachePath(string gameId, string? prefixPath)
@@ -1220,7 +1254,8 @@ public class ProtonRunner
         bool isIncrementalRun = false,
         int maxItemsPerBatch = MaxPipelinesPerWarmerBatch,
         long maxNvidiaPartBytes = DefaultMaxNvidiaPartBytes,
-        bool preserveExistingCache = false)
+        bool preserveExistingCache = false,
+        string? compiledCachePath = null)
     {
         string recDbPath = Path.Combine(workDir, "shaderless.db");
         string genDbPath = Path.Combine(workDir, "shaderless_gen.db");
@@ -1315,7 +1350,8 @@ public class ProtonRunner
                                 isIncrementalRun: isFirstBatch ? isIncrementalRun : true,
                                 startAt: slice.SkipPrefixCount,
                                 maxNvidiaPartBytes: maxNvidiaPartBytes,
-                                preserveExistingCache: preserveExistingCache);
+                                preserveExistingCache: preserveExistingCache,
+                                compiledCachePath: compiledCachePath);
 
                             cumulativeProcessed += batchLastProcessed;
                             cumulativeSucceeded += batchLastSucceeded;
@@ -1348,9 +1384,7 @@ public class ProtonRunner
                     finally
                     {
                         try { if (File.Exists(recDbPath)) File.Delete(recDbPath); } catch { }
-                        try { if (hadRec && File.Exists(recBak)) File.Move(recBak, recDbPath, overwrite: true); } catch { }
-                        try { if (hadGen && File.Exists(genBak)) File.Move(genBak, genDbPath, overwrite: true); } catch { }
-                        try { if (Directory.Exists(batchRoot)) Directory.Delete(batchRoot, recursive: true); } catch { }
+                        try { Shaderless.Core.Games.CompileWork.RestoreBatches(workDir); } catch { }
                     }
                 }
             }
@@ -1364,7 +1398,8 @@ public class ProtonRunner
             isIncrementalRun,
             startAt: 0,
             maxNvidiaPartBytes: maxNvidiaPartBytes,
-            preserveExistingCache: preserveExistingCache);
+            preserveExistingCache: preserveExistingCache,
+            compiledCachePath: compiledCachePath);
     }
 
     private static async Task<bool> RunSingleWarmerPassAsync(
@@ -1375,7 +1410,8 @@ public class ProtonRunner
         bool isIncrementalRun,
         int startAt,
         long maxNvidiaPartBytes,
-        bool preserveExistingCache = false)
+        bool preserveExistingCache = false,
+        string? compiledCachePath = null)
     {
         string? warmerExe = FindWarmerBinary();
         if (warmerExe == null)
@@ -1433,9 +1469,9 @@ public class ProtonRunner
         }
 
         // Target cache directory where driver will write compiled pipelines
-        string targetCachePath = game.Source == GameSource.Steam
+        string targetCachePath = compiledCachePath ?? (game.Source == GameSource.Steam
             ? GetSteamShaderCachePath(game.Id, game.InstallPath, game.PrefixPath)
-            : GetNonSteamShaderCachePath(game.Id, game.PrefixPath);
+            : GetNonSteamShaderCachePath(game.Id, game.PrefixPath));
 
         Directory.CreateDirectory(targetCachePath);
 
@@ -1483,7 +1519,9 @@ public class ProtonRunner
         // Ensure the warmer uses the exact same VKD3D-Proton and DXVK DLLs as the target Proton runtime / game prefix
         var stagedDlls = StageProtonRuntimeDlls(game, protonPath, gameCompatData, compatData, workDir, launcherEnv);
 
-        bool hasAntiCheat = Shaderless.Core.Games.RecorderManager.DetectAntiCheat(game) != Shaderless.Engine.AntiCheat.None;
+        // compiled apart: like with anti-cheat, the game's folder is left alone
+        bool hasAntiCheat = compiledCachePath != null ||
+            Shaderless.Core.Games.RecorderManager.DetectAntiCheat(game) != Shaderless.Engine.AntiCheat.None;
 
         // Capture any existing NVIDIA Zstandard dictionary (_NVDICT_) and descriptor-promotion compiler mode before a full reset
         // deletes old cache files, so newly compiled shaders produce 100% matching (k0, k1) TOC keys and dictionary IDs.
@@ -1610,6 +1648,8 @@ public class ProtonRunner
         }
 
         using var process = new Process { StartInfo = startInfo };
+        var run = CompilerProcesses.Begin(workDir, targetExe == warmerExe ? null : targetExe);
+        run.Mark(startInfo);
 
         process.OutputDataReceived += (s, e) =>
         {
@@ -1645,21 +1685,16 @@ public class ProtonRunner
 
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             process.Start();
+            run.Root = process.Id;
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
 
-            using var reg = cancellationToken.Register(() =>
-            {
-                try
-                {
-                    if (!process.HasExited)
-                        process.Kill(entireProcessTree: true);
-                }
-                catch { }
-            });
+            using var reg = cancellationToken.Register(() => CompilerProcesses.Kill(run));
 
             await process.WaitForExitAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
 
             // Games with anti-cheat: leave the game's folder untouched (no vkd3d-proton.cache copied next to the exe)
             FinalizeDriverCaches(targetCachePath, vkd3dCache, glCache, hasAntiCheat ? null : gameExeDir, maxNvidiaPartBytes, hasAntiCheat ? null : game.InstallPath);
@@ -1679,7 +1714,8 @@ public class ProtonRunner
         }
         catch (OperationCanceledException)
         {
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+            // waits until nothing is left writing, before the staged files and the batches are removed
+            CompilerProcesses.Kill(run);
             return false;
         }
         catch (Exception ex)
@@ -1689,6 +1725,7 @@ public class ProtonRunner
         }
         finally
         {
+            CompilerProcesses.End(run);
             try
             {
                 if (targetExe != warmerExe && File.Exists(targetExe))
@@ -1739,24 +1776,19 @@ public class ProtonRunner
         initInfo.EnvironmentVariables["PROTON_XESS_UPGRADE"] = "0";
         initInfo.EnvironmentVariables["PROTON_USE_OPTISCALER"] = "0";
 
+        var run = CompilerProcesses.Begin(workDir, null);
+        run.Mark(initInfo);
         try
         {
             using var initProc = new Process { StartInfo = initInfo };
             initProc.OutputDataReceived += static (_, _) => { };
             initProc.ErrorDataReceived += static (_, _) => { };
             initProc.Start();
+            run.Root = initProc.Id;
             initProc.BeginOutputReadLine();
             initProc.BeginErrorReadLine();
 
-            using var reg = cancellationToken.Register(() =>
-            {
-                try
-                {
-                    if (!initProc.HasExited)
-                        initProc.Kill(entireProcessTree: true);
-                }
-                catch { }
-            });
+            using var reg = cancellationToken.Register(() => CompilerProcesses.Kill(run));
 
             await initProc.WaitForExitAsync(cancellationToken);
         }
@@ -1768,6 +1800,7 @@ public class ProtonRunner
         {
             // Best-effort headless prefix setup; RunWarmerAsync will still attempt runinprefix.
         }
+        finally { CompilerProcesses.End(run); }
     }
 
     internal static List<string> StageProtonRuntimeDlls(
@@ -3480,19 +3513,24 @@ public class ProtonRunner
         }
     }
 
-    public static bool IsRuntimeCacheStampValid(GameInfo game) =>
-        GetRuntimeCacheStampMismatchReason(game) == null;
+    public static bool IsRuntimeCacheStampValid(GameInfo game, string? compiledCachePath = null) =>
+        GetRuntimeCacheStampMismatchReason(game, compiledCachePath: compiledCachePath) == null;
 
     /// <summary>
     /// Returns true if Shaderless itself has compiled and stamped shader caches for <paramref name="game"/>
     /// (distinguishing Shaderless pre-compilations from Steam's own downloaded or gameplay-generated shader caches).
     /// </summary>
-    public static bool HasShaderlessCompiledArtifacts(GameInfo game, string? steamRoot = null)
+    public static bool HasShaderlessCompiledArtifacts(GameInfo game, string? steamRoot = null, string? compiledCachePath = null)
     {
         try
         {
+            // compiled apart from the game's cache: only what is in that folder counts, not keys warmed elsewhere
+            if (compiledCachePath != null)
+                return File.Exists(Path.Combine(compiledCachePath, "shaderless_runtime.stamp"));
+
             string targetCachePath = game.Source == GameSource.Steam
-                ? Path.Combine(steamRoot ?? ResolveSteamRoot(game.Id, game.InstallPath, game.PrefixPath), "steamapps", "shadercache", game.RawId)
+                ? steamRoot != null ? Path.Combine(steamRoot, "steamapps", "shadercache", game.RawId)
+                    : GetSteamShaderCachePath(game.Id, game.InstallPath, game.PrefixPath)
                 : GetNonSteamShaderCachePath(game.Id, game.PrefixPath);
 
             if (!string.IsNullOrEmpty(targetCachePath) && Directory.Exists(targetCachePath))
@@ -3520,12 +3558,17 @@ public class ProtonRunner
         GameInfo game,
         string? homeDir = null,
         string? xdgDataHome = null,
-        string? xdgConfigHome = null)
+        string? xdgConfigHome = null,
+        string? compiledCachePath = null)
     {
         try
         {
             string targetCachePath;
-            if (game.Source == GameSource.Steam)
+            if (compiledCachePath != null)
+            {
+                targetCachePath = compiledCachePath;
+            }
+            else if (game.Source == GameSource.Steam)
             {
                 if (homeDir == null && xdgDataHome == null)
                 {
@@ -3986,20 +4029,24 @@ public class ProtonRunner
         return dirs;
     }
 
-    public static void FinalizeGameDriverCaches(GameInfo game)
+    public static void FinalizeGameDriverCaches(GameInfo game, string? compiledCachePath = null)
     {
         try
         {
-            string targetCachePath = game.Source == GameSource.Steam
+            // a game compiled apart only has that folder finalized: nothing is applied to its cache or folder by itself
+            if (compiledCachePath == null && Shaderless.Core.Games.CompiledCache.Applies(game, DriverDetector.MesaDetected))
+                compiledCachePath = Shaderless.Core.Games.CompiledCache.PathFor(game.RawId);
+            string targetCachePath = compiledCachePath ?? (game.Source == GameSource.Steam
                 ? GetSteamShaderCachePath(game.Id, game.InstallPath, game.PrefixPath)
-                : GetNonSteamShaderCachePath(game.Id, game.PrefixPath);
+                : GetNonSteamShaderCachePath(game.Id, game.PrefixPath));
             if (string.IsNullOrEmpty(targetCachePath) || !Directory.Exists(targetCachePath))
                 return;
 
             string vkd3dCache = Path.Combine(targetCachePath, "VKD3D_shader_cache");
             string glCache = Path.Combine(targetCachePath, "nvidiav1", "GLCache");
             // a game with a pending offline session is left alone like one with anti-cheat
-            bool hasAntiCheat = Shaderless.Core.Games.RecorderManager.DetectAntiCheat(game) != Shaderless.Engine.AntiCheat.None ||
+            bool hasAntiCheat = compiledCachePath != null ||
+                Shaderless.Core.Games.RecorderManager.DetectAntiCheat(game) != Shaderless.Engine.AntiCheat.None ||
                 Shaderless.Core.Games.OfflineSessionGuard.BlockReason(game) != null;
             string? gameExeDir = !hasAntiCheat
                 ? Shaderless.Core.Games.RecorderManager.ExeDir(game)
@@ -5810,15 +5857,16 @@ public class ProtonRunner
     }
 
     /// <summary>Verifies that the compiled cache files and Proton settings actually landed where the game reads them.</summary>
-    public static (bool Verified, string Detail) VerifyCacheInstalled(GameInfo game, string? steamRoot = null)
+    public static (bool Verified, string Detail) VerifyCacheInstalled(GameInfo game, string? steamRoot = null, string? compiledCachePath = null)
     {
         try
         {
             string compatClient = steamRoot ?? ResolveSteamRoot(game.Id, game.InstallPath, game.PrefixPath);
             string rawId = game.RawId;
-            string targetCachePath = game.Source == GameSource.Steam
-                ? Path.Combine(compatClient, "steamapps", "shadercache", rawId)
-                : GetNonSteamShaderCachePath(game.Id, game.PrefixPath);
+            string targetCachePath = compiledCachePath ?? (game.Source == GameSource.Steam
+                ? steamRoot != null ? Path.Combine(compatClient, "steamapps", "shadercache", rawId)
+                    : GetSteamShaderCachePath(game.Id, game.InstallPath, game.PrefixPath)
+                : GetNonSteamShaderCachePath(game.Id, game.PrefixPath));
 
             // 1. Check non-Steam installed manifest files if present
             if (game.Source != GameSource.Steam && !string.IsNullOrEmpty(game.PrefixPath))

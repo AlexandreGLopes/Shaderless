@@ -4,7 +4,17 @@ namespace Shaderless.Core.Drivers;
 
 public static class DriverDetector
 {
+    /// <summary>For code without a backend at hand: true once detection has found a Mesa driver.</summary>
+    public static bool MesaDetected { get; private set; }
+
     public static async Task<IDriverBackend> DetectActiveBackendAsync(CancellationToken cancellationToken = default)
+    {
+        var backend = await DetectAsync(cancellationToken);
+        MesaDetected = backend is MesaBackend;
+        return backend;
+    }
+
+    private static async Task<IDriverBackend> DetectAsync(CancellationToken cancellationToken)
     {
         // 0. Fast kernel-driver check for NVIDIA on Linux (avoids spawning nvidia-smi on every startup)
         try

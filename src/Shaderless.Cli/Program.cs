@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Shaderless.Core.Drivers;
 using Shaderless.Core.Games;
 using Shaderless.Core.Models;
@@ -67,6 +68,7 @@ class Program
             try { ProtonRunner.RefreshInstalledProtonShaderCacheSettings(); } catch { }
         }
 
+        CompileWork.CleanLeftovers();
         var driverBackend = await DriverDetector.DetectActiveBackendAsync();
         var gameManager = new GameManager();
 
@@ -93,19 +95,27 @@ class Program
                 bool recordedOnly = args.Skip(1).Any(a =>
                     a.Equals("--recorded-only", StringComparison.OrdinalIgnoreCase) ||
                     a.Equals("-r", StringComparison.OrdinalIgnoreCase));
+                bool yes = args.Skip(1).Any(a => a.Equals("--yes", StringComparison.OrdinalIgnoreCase));
                 var queryParts = args.Skip(1)
                     .Where(a => !a.Equals("--recorded-only", StringComparison.OrdinalIgnoreCase) &&
+                                !a.Equals("--yes", StringComparison.OrdinalIgnoreCase) &&
                                 !a.Equals("-r", StringComparison.OrdinalIgnoreCase))
                     .ToArray();
                 if (queryParts.Length == 0)
                 {
                     Console.ForegroundColor = ConsoleColor.Yellow;
-                    Console.WriteLine("Usage: ./run-cli.sh compile <game-id-or-name> [--recorded-only]");
+                    Console.WriteLine("Usage: ./run-cli.sh compile <game-id-or-name> [--recorded-only] [--yes]");
                     Console.ResetColor();
                     return 1;
                 }
-                return await CompileGameAsync(gameManager, driverBackend, string.Join(' ', queryParts), recordedOnly);
+                return await CompileGameAsync(gameManager, driverBackend, string.Join(' ', queryParts), recordedOnly, yes);
             }
+
+            case "cache-compare":
+            case "cache-add":
+            case "cache-replace":
+            case "cache-undo":
+                return await CacheCommandAsync(gameManager, driverBackend, command, args.Skip(1).ToArray());
 
             case "play":
             case "launch":
@@ -288,6 +298,10 @@ class Program
         Console.WriteLine("  ./run-cli.sh record <id|name> [on|off] Enable or disable PSO recorder for a DX12 game");
         Console.WriteLine("  ./run-cli.sh compile <id|name> [--recorded-only] Pre-compile shaders (or only recorded pipelines)");
         Console.WriteLine("  ./run-cli.sh compile-all         Pre-compile shaders for all uncompiled games");
+        Console.WriteLine("  ./run-cli.sh cache-compare <id|name> Compare the compiled cache with the game's (Steam + Mesa)");
+        Console.WriteLine("  ./run-cli.sh cache-add <id|name>     Add to the game's cache what it doesn't have yet");
+        Console.WriteLine("  ./run-cli.sh cache-replace <id|name> [--yes] Swap the game's cache for the compiled one");
+        Console.WriteLine("  ./run-cli.sh cache-undo <id|name> [--yes]    Undo the last add or replace");
         Console.WriteLine("  ./run-cli.sh offline-status      Show pending offline (no anti-cheat) sessions");
         Console.WriteLine("  ./run-cli.sh offline-cleanup <appid> Take an offline session's files out of the game folder");
         Console.WriteLine("  ./run-cli.sh offline-record <appid|name> Record in an offline session, without EasyAntiCheat (at your own risk)");
@@ -642,7 +656,68 @@ class Program
         }
     }
 
-    static async Task<int> CompileGameAsync(GameManager manager, IDriverBackend backend, string targetQuery, bool recordedOnly = false)
+    static async Task<int> CacheCommandAsync(GameManager manager, IDriverBackend backend, string command, string[] args)
+    {
+        bool yes = false;
+        string? from = null;
+        var query = new List<string>();
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--yes") yes = true;
+            else if (args[i] == "--from" && i + 1 < args.Length && command is "cache-compare" or "cache-add") from = Path.GetFullPath(args[++i]);
+            else query.Add(args[i]);
+        }
+        if (query.Count == 0 || query.Any(q => q.StartsWith("--", StringComparison.Ordinal)))
+        {
+            Console.WriteLine("Usage: ./run-cli.sh cache-compare|cache-add <appid|name> [--from <folder>] [--yes]");
+            Console.WriteLine("       ./run-cli.sh cache-replace|cache-undo <appid|name> [--yes]");
+            return 1;
+        }
+        var game = MatchGame(await manager.ScanAllGamesAsync(backend), string.Join(' ', query));
+        if (game == null)
+        {
+            Console.WriteLine($"Game matching '{string.Join(' ', query)}' was not found in installed libraries.");
+            return 1;
+        }
+        if (!CompiledCache.Applies(game, backend is MesaBackend))
+        {
+            Console.WriteLine($"'{game.Name}' has no separately compiled cache: only native Steam games on Mesa do.");
+            return 1;
+        }
+
+        var options = new CacheApplyOptions { Yes = yes, From = from };
+        if (command == "cache-compare")
+        {
+            if (from != null && CompiledCache.SourceProblem(game, from) is { } problem)
+            {
+                Console.WriteLine(problem);
+                return 1;
+            }
+            string source = from ?? CompiledCache.PathFor(game.RawId), cache = CompiledCache.GameCachePath(game);
+            var c = CompiledCache.Compare(source, cache);
+            Console.WriteLine($"Compiled:     {source}");
+            Console.WriteLine($"Game's cache: {cache}");
+            if (c.Problem != null)
+            {
+                Console.WriteLine($"Can't compare: {c.Problem}");
+                return 1;
+            }
+            Console.WriteLine($"{c.New:N0} new, {c.Common:N0} already in the game's cache, {c.OnlyGame:N0} only in the game's");
+            return 0;
+        }
+
+        var result = command switch
+        {
+            "cache-add" => CompiledCache.Add(game, options),
+            "cache-replace" => CompiledCache.Replace(game, options),
+            _ => CompiledCache.Undo(game, options)
+        };
+        Console.WriteLine(result.Message);
+        if (result.Status == CacheApplyStatus.NeedsConfirmation) Console.WriteLine("Run again with --yes to go ahead.");
+        return result.Ok ? 0 : 1;
+    }
+
+    static async Task<int> CompileGameAsync(GameManager manager, IDriverBackend backend, string targetQuery, bool recordedOnly = false, bool yes = false)
     {
         var games = await manager.ScanAllGamesAsync(backend);
         var game = MatchGame(games, targetQuery);
@@ -659,13 +734,54 @@ class Program
         Console.WriteLine($"Engine: {game.Engine} | Estimated Shaders: {game.TotalShadersEstimated:N0} | Recorded PSOs: {game.RecordedPsos:N0}");
         Console.WriteLine($"Game Directory: {game.InstallPath}\n");
 
-        var coordinator = new ShaderCompilerCoordinator(manager, backend);
+        // Ctrl+C, SIGTERM and a closed terminal stop the compiler too
+        using var stop = new CancellationTokenSource();
+        var signals = new[] { PosixSignal.SIGTERM, PosixSignal.SIGINT, PosixSignal.SIGHUP }
+            .Select(signal => PosixSignalRegistration.Create(signal, context =>
+            {
+                context.Cancel = true;
+                stop.Cancel();
+            }))
+            .ToList();
+
+        var coordinator = new ShaderCompilerCoordinator(manager, backend)
+        {
+            ConfirmLargeCompile = async (request, token) =>
+            {
+                Console.WriteLine($"\n\nRe-compiling '{request.GameName}' means {request.Count:N0} pipelines" +
+                    (request.Estimate != null ? $", {request.Estimate} at the last measured speed." : " (no measured speed yet)."));
+                if (yes) return true;
+                if (Console.IsInputRedirected)
+                {
+                    Console.WriteLine("Run again with --yes to go ahead.");
+                    return false;
+                }
+                Console.Write("Go ahead? (y/N): ");
+                string? answer = await Task.Run(Console.ReadLine, token).WaitAsync(token);
+                return answer?.Trim().Equals("y", StringComparison.OrdinalIgnoreCase) == true;
+            }
+        };
         CompilationProgress? lastProgress = null;
 
-        await foreach (var progress in coordinator.CompileGameShadersAsync(game, recordedOnly: recordedOnly))
+        try
         {
-            lastProgress = progress;
-            RenderProgressBar(progress.Percentage, progress.ProcessedShaders, progress.TotalShaders, progress.CurrentAction);
+            await foreach (var progress in coordinator.CompileGameShadersAsync(game, stop.Token, recordedOnly))
+            {
+                lastProgress = progress;
+                RenderProgressBar(progress.Percentage, progress.ProcessedShaders, progress.TotalShaders, progress.CurrentAction);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            Console.WriteLine("\n\nStopped. What was compiled is kept; the next compile continues from there.\n");
+            return 130;
+        }
+        finally { signals.ForEach(s => s.Dispose()); }
+
+        if (lastProgress?.Stopped == true)
+        {
+            Console.WriteLine($"\n\n{lastProgress.CurrentAction}\n");
+            return 1;
         }
 
         if (lastProgress?.Failed == true)
@@ -686,7 +802,9 @@ class Program
 
         Console.ForegroundColor = ConsoleColor.Green;
         Console.WriteLine($"\n\n{lastProgress?.CurrentAction ?? $"Cache ready for '{game.Name}'."}");
-        Console.WriteLine("Shader cache is installed and ready.\n");
+        Console.WriteLine(lastProgress?.NotApplied == true
+            ? $"Compiled, not applied. To give it to the game: ./run-cli.sh cache-add {game.Id}\n"
+            : "Shader cache is installed and ready.\n");
         Console.ResetColor();
 
         return 0;
@@ -718,7 +836,7 @@ class Program
         Console.WriteLine($"Starting batch compilation for {uncompiled.Count} games...\n");
         foreach (var game in uncompiled)
         {
-            await CompileGameAsync(manager, backend, game.Id);
+            if (await CompileGameAsync(manager, backend, game.Id) == 130) return 130;
         }
 
         return 0;
@@ -738,6 +856,12 @@ class Program
         }
 
         var (bytes, files, cachePath) = await backend.GetGameCacheStatsAsync(game.Id, game.Source, game.PrefixPath);
+        if (CompiledCache.Applies(game, backend is MesaBackend))
+        {
+            (bytes, files) = CompiledCache.Stats(game.RawId);
+            cachePath = CompiledCache.PathFor(game.RawId);
+            Console.WriteLine("Only what Shaderless compiled is cleared: the game's Steam cache and the backups stay.");
+        }
         Console.WriteLine($"Target game:         {game.Name} ({game.SourceLabel}, ID: {game.Id})");
         Console.WriteLine($"Cache location:      {(string.IsNullOrEmpty(cachePath) ? "N/A" : cachePath)}");
         Console.WriteLine($"Current cache size:  {FormatBytes(bytes)} ({files:N0} files)");
@@ -762,7 +886,9 @@ class Program
         await backend.ClearGameCacheAsync(game.Id, game.Source, game.PrefixPath);
 
         // Verify on disk
-        var (afterBytes, _, _) = await backend.GetGameCacheStatsAsync(game.Id, game.Source, game.PrefixPath);
+        long afterBytes = CompiledCache.Applies(game, backend is MesaBackend)
+            ? CompiledCache.Stats(game.RawId).Bytes
+            : (await backend.GetGameCacheStatsAsync(game.Id, game.Source, game.PrefixPath)).Bytes;
         Console.ForegroundColor = ConsoleColor.Green;
         Console.WriteLine($"\nSUCCESS: Shader cache for '{game.Name}' has been purged from disk!");
         Console.WriteLine($"Space freed: {FormatBytes(bytes)}");
@@ -781,6 +907,8 @@ class Program
             Console.WriteLine($"  - Steam Game Shader Caches: {FormatBytes(info.SteamShaderCacheSizeBytes)}");
         }
 
+        if (backend is MesaBackend)
+            Console.WriteLine("Native Steam games keep their Steam cache: only what Shaderless compiled for them is deleted.");
         Console.Write("\nAre you sure you want to purge ALL GPU driver and Steam game shader caches? (y/N): ");
         string? confirm = Console.ReadLine();
         if (confirm?.Trim().Equals("y", StringComparison.OrdinalIgnoreCase) != true)

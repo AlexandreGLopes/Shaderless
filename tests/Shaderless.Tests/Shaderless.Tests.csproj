@@ -20,6 +20,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Shaderless.Core\Shaderless.Core.csproj" />
+    <!-- the page only: the app project needs a window library -->
+    <Compile Include="..\..\src\Shaderless.App\UiAssets.cs" Link="UiAssets.cs" />
   </ItemGroup>
 
 </Project>

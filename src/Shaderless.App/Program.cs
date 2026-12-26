@@ -3,6 +3,7 @@ using Shaderless.Core.Drivers;
 using Shaderless.Core.Games;
 using Shaderless.Core.Models;
 using Shaderless.Core.Pipelines;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace Shaderless.App;
@@ -92,6 +93,7 @@ class Program
         {
             OfflineWrapper.TryInstall();
             OfflineCleanup.TryCleanAll();
+            CompileWork.CleanLeftovers();
             var backend = await DriverDetector.DetectActiveBackendAsync();
             var drv = await backend.GetDriverInfoAsync();
             var gms = await gameManager.ScanAllGamesAsync(backend, preloadedDriverInfo: drv);
@@ -133,13 +135,23 @@ class Program
             }
         }
 
+        // closing the window, SIGTERM and Ctrl+C stop the compile and everything it started
+        using var shutdown = new CancellationTokenSource();
+
         void SafeSendWebMessage(string json)
         {
             lock (sendLock)
             {
-                window.SendWebMessage(json);
+                if (!shutdown.IsCancellationRequested) window.SendWebMessage(json);
             }
         }
+
+        void SendJson(object message) => SafeSendWebMessage(JsonSerializer.Serialize(
+            message, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+
+        CancellationTokenSource? activeCompileStop = null;
+        TaskCompletionSource<bool>? compileConfirmation = null;
+        int stopRequests = 0;   // a Stop also ends the rest of a compile-all
 
         async Task RunStateDispatchCoreAsync()
         {
@@ -224,19 +236,31 @@ class Program
 
         string? activeCompilingGameId = null;
 
-        async Task RunGameCompilationAsync(GameInfo game, CancellationToken ct = default, bool recordedOnly = false)
+        async Task RunGameCompilationAsync(GameInfo game, CancellationToken ct = default, bool recordedOnly = false, bool automatic = false)
         {
             if (!await compileLock.WaitAsync(0, ct))
                 return;
 
             activeCompilingGameId = game.Id;
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, shutdown.Token);
+            activeCompileStop = stop;
             try
             {
                 if (driverBackend == null)
-                    driverBackend = await DriverDetector.DetectActiveBackendAsync(ct);
+                    driverBackend = await DriverDetector.DetectActiveBackendAsync(stop.Token);
 
-                var coordinator = new ShaderCompilerCoordinator(gameManager, driverBackend);
-                await foreach (var progress in coordinator.CompileGameShadersAsync(game, ct, recordedOnly))
+                var coordinator = new ShaderCompilerCoordinator(gameManager, driverBackend)
+                {
+                    // nobody may be looking when a compile starts by itself: a very large one is declined
+                    ConfirmLargeCompile = automatic ? null : async (request, token) =>
+                    {
+                        var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        compileConfirmation = answer;
+                        SendJson(new { type = "confirm-compile", request.GameId, request.GameName, request.Count, request.Estimate });
+                        return await answer.Task.WaitAsync(token);
+                    }
+                };
+                await foreach (var progress in coordinator.CompileGameShadersAsync(game, stop.Token, recordedOnly))
                 {
                     var pObj = new
                     {
@@ -251,7 +275,9 @@ class Program
                         failed = progress.Failed,
                         errorMessage = progress.ErrorMessage,
                         failedShaders = progress.FailedShaders,
-                        cacheVerified = progress.CacheVerified
+                        cacheVerified = progress.CacheVerified,
+                        notApplied = progress.NotApplied,
+                        stopped = progress.Stopped
                     };
                     var pJson = JsonSerializer.Serialize(pObj, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
                     SafeSendWebMessage(pJson);
@@ -261,7 +287,13 @@ class Program
             }
             catch (OperationCanceledException)
             {
-                // Cancelled cleanly
+                SendJson(new
+                {
+                    type = "progress", gameId = game.Id, gameName = game.Name, processedShaders = 0, totalShaders = 0, percentage = 0,
+                    currentAction = "Stopped. What was compiled is kept; the next compile continues from there.",
+                    isComplete = true, failed = false, stopped = true
+                });
+                if (!shutdown.IsCancellationRequested) await SendCurrentStateAsync(waitIfBusy: true);
             }
             catch (Exception ex)
             {
@@ -283,6 +315,7 @@ class Program
             finally
             {
                 activeCompilingGameId = null;
+                activeCompileStop = null;
                 compileLock.Release();
             }
         }
@@ -305,7 +338,7 @@ class Program
                 catch { }
                 // the session's cleanup hasn't run yet: nothing to compile from
                 if (OfflineSessionGuard.LaunchBlockReason(target) != null) return;
-                await RunGameCompilationAsync(target, ct, recordedOnly: gameManager.IsSavedAsRecordedOnly(target.Id));
+                await RunGameCompilationAsync(target, ct, recordedOnly: gameManager.IsSavedAsRecordedOnly(target.Id), automatic: true);
             },
             onGameExited: async (_, _) =>
             {
@@ -347,16 +380,20 @@ class Program
                 try
                 {
                     await Task.Delay(2000, configWatchCts.Token);
-                    if (!clientAcknowledged || compileLock.CurrentCount == 0)
+                    if (!clientAcknowledged)
                         continue;
 
-                    // the wrapper ends a session after the game has closed: follow it while one is shown
+                    // the wrapper ends a session after the game has closed: follow it while one is shown (compiling too)
                     var shown = offlineSessions.Where(s => s.Kind != "expired").ToList();
                     if (shown.Count > 0 && ++ticks % 3 == 0 &&
                         !ReadOfflineSessions().Where(s => s.Kind != "expired").SequenceEqual(shown))
                     {
-                        await SendCurrentStateAsync(waitIfBusy: true);
+                        // the banner first: a rescan can take longer
+                        SendJson(new { type = "offline", sessions = offlineSessions });
+                        if (compileLock.CurrentCount != 0) await SendCurrentStateAsync(waitIfBusy: true);
                     }
+                    if (compileLock.CurrentCount == 0)
+                        continue;
 
                     string currentSig = ProtonRunner.GetLauncherProtonConfigSignature();
                     if (lastProtonSig == null)
@@ -414,6 +451,25 @@ class Program
                                 catch { }
                             });
                         }
+                        return;
+                    }
+
+                    if (action == "stop")
+                    {
+                        string? stopId = doc.RootElement.GetProperty("gameId").GetString();
+                        if (stopId == activeCompilingGameId)
+                        {
+                            Interlocked.Increment(ref stopRequests);
+                            try { activeCompileStop?.Cancel(); }
+                            catch (ObjectDisposedException) { }
+                        }
+                        return;
+                    }
+
+                    if (action == "confirm-compile")
+                    {
+                        compileConfirmation?.TrySetResult(
+                            doc.RootElement.TryGetProperty("accepted", out var ok) && ok.ValueKind == JsonValueKind.True);
                         return;
                     }
 
@@ -650,9 +706,32 @@ class Program
                             .Where(g => (g.State != CacheState.Cached || g.NewRecordedPsos > 0) && !g.NeedsRecordingFirst && !g.IsRunning)
                             .ToList();
 
+                        int stopsBefore = stopRequests;
                         foreach (var game in uncompiled)
                         {
+                            if (stopRequests != stopsBefore || shutdown.IsCancellationRequested) break;
                             await RunGameCompilationAsync(game);
+                        }
+                    }
+                    else if (action is "cache-add" or "cache-replace" or "cache-undo")
+                    {
+                        string gameId = doc.RootElement.GetProperty("gameId").GetString()!;
+                        var game = lastKnownGames.FirstOrDefault(g => g.Id == gameId);
+                        if (game != null)
+                        {
+                            var options = new CacheApplyOptions
+                            {
+                                Yes = doc.RootElement.TryGetProperty("yes", out var yesProp) && yesProp.ValueKind == JsonValueKind.True
+                            };
+                            var result = action switch
+                            {
+                                "cache-add" => CompiledCache.Add(game, options),
+                                "cache-replace" => CompiledCache.Replace(game, options),
+                                _ => CompiledCache.Undo(game, options)
+                            };
+                            SendJson(new { type = "cache-result", gameId, action, status = result.Status.ToString(), result.Message });
+                            if (result.Status != CacheApplyStatus.NeedsConfirmation)
+                                await SendCurrentStateAsync(waitIfBusy: true);
                         }
                     }
                     else if (action == "clear-game")
@@ -795,8 +874,27 @@ class Program
             }
         });
 
+        void StopCompiler()
+        {
+            shutdown.Cancel();
+            CompilerProcesses.KillAll();
+            // the compile puts its temporary files back before it lets go of the lock
+            if (compileLock.Wait(TimeSpan.FromSeconds(20))) compileLock.Release();
+        }
+
+        var signals = new[] { PosixSignal.SIGTERM, PosixSignal.SIGINT, PosixSignal.SIGHUP }
+            .Select(signal => PosixSignalRegistration.Create(signal, context =>
+            {
+                context.Cancel = true;
+                try { StopCompiler(); }
+                finally { Environment.Exit(0); }
+            }))
+            .ToList();
+
         window.LoadRawString(UiAssets.GetHtml());
         window.WaitForClose();
         configWatchCts.Cancel();
+        StopCompiler();
+        signals.ForEach(s => s.Dispose());
     }
 }

@@ -202,7 +202,7 @@ Antes da primeira compilação, copiar `steamapps/shadercache/<appid>`. Se `targ
 - **Destino errado.** O cache foi para `~/.local/share/Steam/steamapps/shadercache/1501750`, pasta que não é da Steam. A Steam deste sistema fica em `~/.steam/debian-installation`, e o jogo usa `MESA_GLSL_CACHE_DIR=<biblioteca do jogo>/steamapps/shadercache/<appid>` (`logs/shader_log.txt`). O jogo não lê o que foi compilado.
 - **Chaves corretas.** A identidade do driver é a mesma (`e7ba452f...`). Dos 26.864 shaders compilados, os 26.864 já estavam entre os 27.345 do cache do jogo: neste driver e versão, não há ganho para o LOTF.
 
-### 6.2 Destino, comparação e aplicação do cache (a implementar)
+### 6.2 Destino, comparação e aplicação do cache (concluída em 26/12/2026)
 
 Escopo do novo fluxo: jogo **nativo da Steam com driver Mesa**. NVIDIA, Flatpak, Heroic e Lutris mantêm o fluxo atual, exceto pelos itens 1 e 2.
 
@@ -220,11 +220,11 @@ Escopo do novo fluxo: jogo **nativo da Steam com driver Mesa**. NVIDIA, Flatpak,
 12. **Compilações antigas.** Cache em `~/.local/share/Steam/steamapps/shadercache/<appid>` com `shaderless_runtime.stamp`, quando essa pasta não é raiz da Steam: aceitar como origem de `cache-compare` e `cache-add` por `--from <pasta>`. Não mover nem apagar.
 13. **Testes** em pastas temporárias, com arquivos foz sintéticos: tudo acima, interrupção em cada passo, dados truncados, versão desconhecida, repetição de `Add` sem efeito, jogo com EAC sem escrita na pasta de instalação, NVIDIA e Flatpak sem regressão.
 
-### 6.3 Faixa da sessão ativa (a implementar)
+### 6.3 Faixa da sessão ativa (concluída em 26/12/2026)
 
 Com o jogo aberto ou fechando, a faixa vermelha com comando e `Do not open the game` parece erro. Para `kind=active`: estilo neutro, sem comando, texto `Offline session running. Close the game when you are done; the folder is restored automatically in a few seconds.` e botão do cartão `Offline Session Running`. O vermelho fica só para `pending`. A faixa deve sumir sozinha em até 10 s após a limpeza, sem Rescan.
 
-### 6.4 Recompilar o gravador sem mingw novo (a implementar)
+### 6.4 Recompilar o gravador sem mingw novo (concluída em 26/12/2026)
 
 Quem só usa o programa não compila nada: `Native/d3d12.dll` vai pronta no repositório. Para quem altera `recorder.cpp`, `build-native.sh`:
 - testa antes se o compilador conhece `ID3D12StateObject`; se não, explica o motivo e sugere `./build-native.sh --container`;
@@ -233,7 +233,7 @@ Quem só usa o programa não compila nada: `Native/d3d12.dll` vai pronta no repo
 - nos dois modos, só troca o binário se a compilação passar e as exportações forem iguais às do `.def`.
 Atualizar o README.
 
-### 6.5 Parar a compilação (a implementar)
+### 6.5 Parar a compilação (concluída em 26/12/2026)
 
 Fechar o app em 26/12/2026 deixou o lote do compilador rodando sozinho por minutos, com quase toda a CPU, e 5,5 GB em `work/<appid>`.
 
@@ -241,6 +241,15 @@ Fechar o app em 26/12/2026 deixou o lote do compilador rodando sozinho por minut
 - Botão `Stop` no cartão durante a compilação, com o mesmo efeito. O que já foi compilado é mantido e a próxima compilação continua dali.
 - Ao cancelar ou terminar, apagar os temporários de lote (`_warmer_batches`) e devolver `*.full_bak` ao lugar. Na abertura, fazer o mesmo com sobras de uma interrupção, se nenhum compilador daquela pasta estiver vivo. Nunca apagar `games/<appid>/recording.db`.
 - `Re-Compile` com mais de 200.000 combinações pede confirmação, com a quantidade e uma estimativa de tempo assim que houver ritmo medido.
+
+### 6.6 Verificação e decisões (26/12/2026)
+
+- Com RADV real e biblioteca da Steam falsa: sobre uma cópia do cache do LOTF, um programa de teste criou 42 shaders sem `Add` e nenhum depois dele. `Undo` devolveu arquivos idênticos.
+- A variável que marca a compilação chega a todos os processos do Wine, inclusive ao `wineserver`.
+- O `vkd3d-proton.cache` compilado não é aplicado: o jogo o lê da própria pasta de instalação, que não é tocada.
+- Compilação automática ao fechar o jogo nunca pergunta: acima de 200.000 combinações, não compila e informa no cartão.
+- `Clear All Caches` continua apagando o cache global da Mesa e os da Steam Flatpak; o da Steam nativa fica.
+- Falta conferir com o usuário: `Stop`, fechar a janela durante a compilação e o visual do app.
 
 ## 7. Testes
 
