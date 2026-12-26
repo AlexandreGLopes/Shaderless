@@ -13,13 +13,13 @@ public record UpdateCheckResult(
 );
 
 /// <summary>
-/// Non-blocking GitHub Releases checker for https://github.com/cyberps96/Shaderless.
+/// Non-blocking GitHub Releases checker for https://github.com/AlexandreGLopes/Shaderless.
 /// Supports both stable releases and beta pre-releases without any self-updater behavior.
 /// </summary>
 public static class UpdateChecker
 {
-    public const string ReleasesApiUrl = "https://api.github.com/repos/cyberps96/Shaderless/releases?per_page=8";
-    public const string FallbackReleasesPageUrl = "https://github.com/cyberps96/Shaderless/releases";
+    public const string ReleasesApiUrl = "https://api.github.com/repos/AlexandreGLopes/Shaderless/releases?per_page=8";
+    public const string FallbackReleasesPageUrl = "https://github.com/AlexandreGLopes/Shaderless/releases";
 
     private static readonly HttpClient SharedHttpClient = CreateDefaultClient();
 

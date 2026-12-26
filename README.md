@@ -76,7 +76,7 @@ cd Shaderless-v0.3.0-beta-linux-x64
 Requirements: **.NET 10 SDK**, Steam with **Proton** (tested with Proton-CachyOS), WebKitGTK (for the GUI).
 
 ```bash
-git clone https://github.com/cyberps96/Shaderless.git
+git clone https://github.com/AlexandreGLopes/Shaderless.git
 cd Shaderless
 ./run-gui.sh          # the app
 ./install-desktop.sh  # optional: adds Shaderless (with its icon) to your app menu and desktop
