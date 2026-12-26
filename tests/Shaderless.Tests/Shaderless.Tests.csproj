@@ -23,6 +23,7 @@
     <!-- the page and the backend choice only: the app project needs a window library -->
     <Compile Include="..\..\src\Shaderless.App\UiAssets.cs" Link="UiAssets.cs" />
     <Compile Include="..\..\src\Shaderless.App\WindowBackend.cs" Link="WindowBackend.cs" />
+    <Compile Include="..\..\src\Shaderless.App\ChildExitSignal.cs" Link="ChildExitSignal.cs" />
   </ItemGroup>
 
 </Project>

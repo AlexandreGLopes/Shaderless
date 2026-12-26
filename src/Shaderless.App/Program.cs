@@ -86,6 +86,9 @@ class Program
         SetNativeEnv("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
         SetNativeEnv("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
 
+        // before anything below can start a process
+        ChildExitSignal.Capture();
+
         // Keep installed Proton user_settings.py files up to date in the background on startup
         _ = Task.Run(() =>
         {
@@ -115,6 +118,8 @@ class Program
             .SetSize(1150, 750)
             .Center()
             .SetResizable(true);
+
+        window.RegisterWindowCreatedHandler((_, _) => ChildExitSignal.Restore());
 
         string iconPath = Path.Combine(AppContext.BaseDirectory, "shaderless.png");
         if (File.Exists(iconPath)) window.SetIconFile(iconPath);
