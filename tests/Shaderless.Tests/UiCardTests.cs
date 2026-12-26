@@ -30,9 +30,11 @@ public class UiCardTests
         const send = m => context.onMessage(m);
         const render = (games, sessions = []) => {
           send({ type: 'state', games, offline: { appIds: [], launchOption: 'opt', sessions } });
+          grids.push(elements['game-grid'].innerHTML);
           return { grid: elements['game-grid'].innerHTML, banner: elements['offline-banner'].innerHTML };
         };
         const out = {};
+        const grids = [];
         out.fresh = render([game('1', { cacheApply: apply(7) })]).grid;
         out.applied = render([game('1', { cacheApply: apply(0, { hasBackup: true }) })]).grid;
         out.cleared = render([game('1', { state: 0, cacheApply: apply(0, { compiledBytes: 0, common: 0, onlyGame: 0 }) })]).grid;
@@ -43,6 +45,38 @@ public class UiCardTests
         out.gone = elements['offline-banner'].innerHTML + elements['game-grid'].innerHTML;
         send({ type: 'confirm-compile', gameId: '1', gameName: 'G', count: 300000, estimate: 'about 3 hours' });
         send({ type: 'cache-result', gameId: '1', action: 'cache-add', status: 'NeedsConfirmation', message: 'M' });
+        const running = { isRunning: true };
+        out.onlyGame = render([game('1', { cacheApply: apply(0) })]).grid;
+        out.same = render([game('1', { cacheApply: apply(0, { onlyGame: 0 }) })]).grid;
+        out.runningNothingNew = render([game('1', { cacheApply: apply(0), ...running })]).grid;
+        out.runningNew = render([game('1', { cacheApply: apply(7), ...running })]).grid;
+        // the pill's text on the card, and the one set when a compile finishes
+        const pill = extra => /status-pill[^>]*>([^<]*)</.exec(render([game('1', extra)]).grid)[1].trim();
+        const finished = extra => {
+          render([game('1', extra)]);
+          const parts = {};
+          context.applyProgressToCard({ dataset: {}, querySelector: s => (parts[s] ||= element()) },
+            { gameId: '1', isComplete: true, percentage: 100 });
+          return parts['.status-pill'].innerText;
+        };
+        const labels = extra => [pill(extra), pill({ ...extra, newRecordedPsos: 4 }), pill({ ...extra, compileNote: 'N' }), finished(extra)].join('|');
+        out.apartLabels = labels({ cacheApply: apply(0) });
+        out.inPlaceLabels = labels({});
+        // tooltips whose text depends on the card, and the other kinds of card buttons
+        out.recorded = render([game('1', { recordedPsos: 5, cacheApply: apply(7, { onlyGame: 0 }) })]).grid;
+        out.problem = render([game('1', { cacheApply: apply(0, { problem: 'P' }) })]).grid;
+        out.nothingCommon = render([game('1', { cacheApply: apply(0, { common: 0 }) })]).grid;
+        render([game('1', { state: 0, needsRecordingFirst: true })]);
+        render([game('1', { state: 0, needsRecordingFirst: true, recorderInstalled: true })]);
+        render([game('1', { antiCheat: 'EAC', recorderInstalled: false })]);
+        render([game('1', { antiCheat: 'EAC', recordedPsos: 5, ...running })]);
+        render([game('1', { cacheApply: apply(0) })]);
+        context.clearGameCache('1', 'G');
+        out.clearConfirm = confirms.pop();
+        render([game('1', {})]);
+        context.clearGameCache('1', 'G');
+        out.clearInPlaceConfirm = confirms.pop();
+        out.grids = grids.join('');
         out.posted = posted; out.confirms = confirms;
         console.log(JSON.stringify(out));
         """;
@@ -83,6 +117,49 @@ public class UiCardTests
             Assert.DoesNotContain("Add to Game", Get("applied"));
             Assert.DoesNotContain("Compiled, not applied", Get("applied"));
             StringAssert.Contains(Get("applied"), ">Undo<");
+
+            // Replace with nothing new: there, disabled, and the reason on the span around it
+            string Disabled(string why) =>
+                $@"<span title=""{why}""[^>]*><button(?![^>]*(title|onclick))[^>]* disabled>Replace</button></span>";
+            StringAssert.Matches(Get("applied"), new Regex(Disabled("Nothing to gain: [^\"]*")));
+            StringAssert.Matches(Get("onlyGame"), new Regex(Disabled(
+                "Nothing to gain: the game already has all of these shaders\\. Replacing would remove 2 shaders that only the game&#39;s cache has\\.")));
+            StringAssert.Matches(Get("same"), new Regex(Disabled("Nothing to gain: the game&#39;s cache already has exactly these shaders\\.")));
+            StringAssert.Matches(Get("runningNothingNew"), new Regex(Disabled("Close the game first")));
+            Assert.DoesNotContain("Nothing to gain", Get("runningNothingNew"));
+            StringAssert.Matches(Get("fresh"), new Regex(@"<button[^>]*onclick=""cacheAction\('cache-replace', '1'\)"" title=""[^""]*"">Replace</button>"));
+            StringAssert.Matches(Get("runningNew"), new Regex(@"<button[^>]*'cache-replace'[^>]* disabled title=""Close the game first"">Replace</button>"));
+            Assert.DoesNotContain("Nothing to gain", Get("fresh"));
+
+            Assert.AreEqual("Compiled|Compiled (+4 new)|Compiled (Partial)|Compiled", Get("apartLabels"));
+            Assert.AreEqual("Cached (Ready)|Cached (+4 new)|Cached (Partial)|Cache Installed", Get("inPlaceLabels"));
+
+            // every button on a card explains itself, on itself or on the span around it, once
+            var buttons = Regex.Matches(Get("grids"), @"(<span title=""[^""]*""[^>]*>)?(<button\b(?:[^>""]|""[^""]*"")*>)");
+            Assert.IsNotEmpty(buttons);
+            foreach (Match button in buttons)
+                Assert.AreEqual(1, Regex.Count(button.Value, @"\stitle="""), button.Value);
+
+            const string compile = "Compile every shader found in the game&#39;s files, plus your recorded ones. This can take hours in some games.";
+            const string keeps = "Delete only what Shaderless compiled for this game. The game&#39;s own cache and the backups are kept.";
+            const string safe = " Safe here: the game already has all of these shaders.";
+            const string swap = "Swap the game&#39;s cache for the compiled one.";
+            const string undo = " Undo restores the previous cache.";
+            StringAssert.Contains(Get("fresh"), $"title=\"{compile}\"");
+            StringAssert.Contains(Get("recorded"), $"title=\"{compile} Recorded Only is much faster.\"");
+            StringAssert.Contains(Get("fresh"), "title=\"Copy only the missing shaders into the game&#39;s cache. Nothing is removed, and Undo restores the previous cache.\"");
+            StringAssert.Contains(Get("fresh"), $"title=\"{swap} Removes 2 shaders that only the game&#39;s cache has.{undo}\"");
+            StringAssert.Contains(Get("recorded"), $"title=\"{swap}{undo}\"");
+            StringAssert.Contains(Get("applied"), "title=\"Restore the game&#39;s cache from the backup made before the last change.\"");
+            StringAssert.Contains(Get("fresh"), "title=\"Stop compiling. What is already compiled is kept.\"");
+            StringAssert.Contains(Get("applied"), $"title=\"{keeps}{safe}\"");
+            foreach (var unsafeCard in new[] { "fresh", "problem", "nothingCommon" })
+                StringAssert.Contains(Get(unsafeCard), $"title=\"{keeps}\"");
+            StringAssert.Contains(Get("nvidia"), "title=\"Delete compiled shader cache on disk for this game\"");
+            StringAssert.Contains(Get("runningNew"), "title=\"Close the game before compiling shaders\"");
+            StringAssert.Contains(Get("runningNew"), "title=\"Close the game before clearing its shader cache\"");
+            StringAssert.Contains(Get("clearConfirm"), "The card goes back to Needs Pre-Compilation.");
+            Assert.DoesNotContain("The card goes back", Get("clearInPlaceConfirm"));
 
             Assert.DoesNotContain("Clear Cache", Get("cleared"), "nothing compiled: the Steam cache isn't ours to clear");
             StringAssert.Contains(Get("nvidia"), "Clear Cache");

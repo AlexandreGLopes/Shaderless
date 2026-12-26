@@ -1725,7 +1725,7 @@ public static class UiAssets
     function clearGameCache(id, name) {
       const compiledApart = !!((currentGames || []).find(g => g.id === id) || {}).cacheApply;
       if (confirm(compiledApart
-          ? `Delete what Shaderless compiled for "${name}"?\n\nThe game's Steam cache and the backups are kept.`
+          ? `Delete what Shaderless compiled for "${name}"?\n\nThe game's Steam cache and the backups are kept. The card goes back to Needs Pre-Compilation.`
           : `Delete on-disk shader cache for "${name}"?\n\nThis will reset the game's shader status to Needs Pre-Compilation (0 B).`)) {
         delete recentProgress[id];
         post({ action: 'clear-game', gameId: id });
@@ -1745,8 +1745,7 @@ public static class UiAssets
     function cacheApplyHtml(g) {
       const c = g.cacheApply;
       if (!c || (!c.compiledBytes && !c.hasBackup)) return '';
-      const busy = g.isRunning ? ' disabled title="Close the game first"' : '';
-      const button = (cls, action, label) => `<button class="${cls} btn-cache" style="padding: 5px 11px; font-size: 12px;" onclick="cacheAction('${action}', '${g.id}')"${busy}>${label}</button>`;
+      const button = (cls, action, label, tip) => `<button class="${cls} btn-cache" style="padding: 5px 11px; font-size: 12px;" onclick="cacheAction('${action}', '${g.id}')"${g.isRunning ? ' disabled title="Close the game first"' : ` title="${escapeHtml(tip)}"`}>${label}</button>`;
       const n = v => (v || 0).toLocaleString();
       let text = '';
       if (c.problem) text = `The game's cache can't be read: ${c.problem}`;
@@ -1756,12 +1755,20 @@ public static class UiAssets
           : 'Nothing new: the game already has all of these';
       }
       const comparable = !c.problem && c.compiledBytes && (c.new || c.common || c.onlyGame);
+      // with nothing new, Replace could only lose shaders: shown disabled, the title on a span as a disabled button gets no hover
+      const why = g.isRunning ? 'Close the game first' : (c.onlyGame
+        ? `Nothing to gain: the game already has all of these shaders. Replacing would remove ${n(c.onlyGame)} shaders that only the game's cache has.`
+        : `Nothing to gain: the game's cache already has exactly these shaders.`);
+      const removes = c.onlyGame > 0 ? ` Removes ${n(c.onlyGame)} shaders that only the game's cache has.` : '';
+      const replace = c.new
+        ? button('btn-secondary', 'cache-replace', 'Replace', `Swap the game's cache for the compiled one.${removes} Undo restores the previous cache.`)
+        : `<span title="${escapeHtml(why)}" style="display: inline-flex; cursor: not-allowed;"><button class="btn-secondary btn-cache" style="padding: 5px 11px; font-size: 12px; pointer-events: none;" disabled>Replace</button></span>`;
       return `<div class="cache-apply" style="display: flex; flex-direction: column; gap: 6px; font-size: 12px;">
           ${text ? `<span>${escapeHtml(text)}</span>` : ''}
           <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-            ${comparable && c.new ? button('btn-primary', 'cache-add', 'Add to Game') : ''}
-            ${comparable ? button('btn-secondary', 'cache-replace', 'Replace') : ''}
-            ${c.hasBackup ? button('btn-secondary', 'cache-undo', 'Undo') : ''}
+            ${comparable && c.new ? button('btn-primary', 'cache-add', 'Add to Game', "Copy only the missing shaders into the game's cache. Nothing is removed, and Undo restores the previous cache.") : ''}
+            ${comparable ? replace : ''}
+            ${c.hasBackup ? button('btn-secondary', 'cache-undo', 'Undo', "Restore the game's cache from the backup made before the last change.") : ''}
           </div>
         </div>`;
     }
@@ -2020,7 +2027,9 @@ public static class UiAssets
           if (btn) btn.innerText = '⚡ Re-Compile';
         } else {
           pStatus.className = 'status-pill status-cached';
-          pStatus.innerText = 'Cache Installed';
+          // compiled apart from the game's cache: nothing was put in the game
+          const compiledApart = !!((currentGames || []).find(g => g.id === p.gameId) || {}).cacheApply;
+          pStatus.innerText = compiledApart ? 'Compiled' : 'Cache Installed';
           if (btn) btn.innerText = '⚡ Re-Compile';
         }
       } else {
@@ -2080,11 +2089,12 @@ public static class UiAssets
         const apply = g.cacheApply;
         const notApplied = isCached && !!apply && (apply.new > 0 || !!apply.problem);
         const statusClass = isRunning ? 'status-running' : (notApplied ? 'status-stale' : (isCached ? 'status-cached' : (isStale ? 'status-stale' : 'status-uncompiled')));
+        const doneWord = apply ? 'Compiled' : 'Cached';
         const statusLabel = isRunning
           ? '🟢 Running'
           : notApplied ? 'Compiled, not applied'
           : (isCached
-              ? (g.newRecordedPsos > 0 ? `Cached (+${g.newRecordedPsos.toLocaleString()} new)` : (g.compileNote ? 'Cached (Partial)' : 'Cached (Ready)'))
+              ? (g.newRecordedPsos > 0 ? `${doneWord} (+${g.newRecordedPsos.toLocaleString()} new)` : (g.compileNote ? `${doneWord} (Partial)` : (apply ? 'Compiled' : 'Cached (Ready)')))
               : (isStale
                   ? (g.staleReason === 'cache truncated'
                       ? 'Stale (>2 GB Truncated)'
@@ -2137,6 +2147,9 @@ public static class UiAssets
           </button>`;
         const compileDisabledAttr = isRunning ? ' disabled title="Close the game before compiling shaders"' : '';
         const recordDisabledAttr = isRunning ? ' disabled title="Close the game before changing Record mode"' : '';
+        const compileTitle = `Compile every shader found in the game's files, plus your recorded ones. This can take hours in some games.${g.recordedPsos > 0 ? ' Recorded Only is much faster.' : ''}`;
+        const clearTitle = !apply ? 'Delete compiled shader cache on disk for this game'
+          : `Delete only what Shaderless compiled for this game. The game's own cache and the backups are kept.${!apply.problem && apply.compiledBytes > 0 && !apply.new && apply.common > 0 ? ' Safe here: the game already has all of these shaders.' : ''}`;
         const actionButtonsHtml = offlineSession
           ? `<button class="btn-secondary" style="padding: 7px 12px; font-size: 12px; opacity: 0.65; cursor: not-allowed;" disabled title="${escapeHtml(offlineSession.reason)}">
                ${offlineSession.kind === 'waiting' ? '⏳ Waiting for Steam' : (offlineSession.kind === 'active' ? '🎮 Offline Session Running' : '⛔ Offline Session Pending')}
@@ -2160,7 +2173,7 @@ public static class UiAssets
              ${(g.recordedPsos > 0) ? `<button class="btn-recorded btn-recorded-only" onclick="compileGame('${g.id}', true)"${isRunning ? compileDisabledAttr : ` title="Compile only your ${g.recordedPsos.toLocaleString()} recorded gameplay pipelines — skips scanning/generating static archive permutations (much faster on large games)"`}>
                🎯 Recorded Only
              </button>` : ''}
-             <button class="btn-primary btn-compile" style="padding: 7px 12px; font-size: 12px;" onclick="compileGame('${g.id}', false)"${compileDisabledAttr}>
+             <button class="btn-primary btn-compile" style="padding: 7px 12px; font-size: 12px;" onclick="compileGame('${g.id}', false)"${isRunning ? compileDisabledAttr : ` title="${escapeHtml(compileTitle)}"`}>
                ${(isCached || isStale) ? '⚡ Re-Compile' : '⚡ Kill Stutter'}
              </button>
              ${playButtonHtml}`;
@@ -2211,9 +2224,9 @@ public static class UiAssets
             </div>
 
             <div class="card-actions" style="display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end;">
-              <button class="btn-secondary btn-stop" style="padding: 7px 12px; font-size: 12px; display: none;" onclick="stopCompile('${g.id}', this)">⏹ Stop</button>
+              <button class="btn-secondary btn-stop" style="padding: 7px 12px; font-size: 12px; display: none;" onclick="stopCompile('${g.id}', this)" title="Stop compiling. What is already compiled is kept.">⏹ Stop</button>
               ${(apply ? apply.compiledBytes > 0 : g.cacheSizeBytes > 0) ? `
-              <button class="btn-danger" style="padding: 7px 12px; font-size: 12px;" onclick="clearGameCache('${g.id}', '${g.name.replace(/'/g, "\\'")}')"${isRunning ? ' disabled title="Close the game before clearing its shader cache"' : ' title="Delete compiled shader cache on disk for this game"'}>
+              <button class="btn-danger" style="padding: 7px 12px; font-size: 12px;" onclick="clearGameCache('${g.id}', '${g.name.replace(/'/g, "\\'")}')"${isRunning ? ' disabled title="Close the game before clearing its shader cache"' : ` title="${escapeHtml(clearTitle)}"`}>
                 🗑️ Clear Cache
               </button>` : ''}
               ${actionButtonsHtml}
