@@ -78,7 +78,7 @@ Requirements: **.NET 10 SDK**, Steam with **Proton** (tested with Proton-CachyOS
 ```bash
 git clone https://github.com/AlexandreGLopes/Shaderless.git
 cd Shaderless
-./run-gui.sh          # the app
+./run-gui.sh          # the app: the first run (and any run after the code changes) builds the app and shaderless-cli in Release
 ./install-desktop.sh  # optional: adds Shaderless (with its icon) to your app menu and desktop
 ./run-cli.sh status   # or the command line: status, list, diagnose, logs, settings, play "<game>", record "<game>", compile "<game>" [--recorded-only], compile-all, cache-compare "<game>", cache-add "<game>", cache-replace "<game>", cache-undo "<game>", clear "<game>", clear-all
 ```
