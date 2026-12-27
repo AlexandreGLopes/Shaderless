@@ -679,9 +679,9 @@ class Program
             Console.WriteLine($"Game matching '{string.Join(' ', query)}' was not found in installed libraries.");
             return 1;
         }
-        if (!CompiledCache.Applies(game, backend is MesaBackend))
+        if (!CompiledCache.Applies(game, backend))
         {
-            Console.WriteLine($"'{game.Name}' has no separately compiled cache: only native Steam games on Mesa do.");
+            Console.WriteLine($"'{game.Name}' has no separately compiled cache: only native Steam games on Mesa or the NVIDIA driver do.");
             return 1;
         }
 
@@ -856,7 +856,7 @@ class Program
         }
 
         var (bytes, files, cachePath) = await backend.GetGameCacheStatsAsync(game.Id, game.Source, game.PrefixPath);
-        if (CompiledCache.Applies(game, backend is MesaBackend))
+        if (CompiledCache.Applies(game, backend))
         {
             (bytes, files) = CompiledCache.Stats(game.RawId);
             cachePath = CompiledCache.PathFor(game.RawId);
@@ -886,7 +886,7 @@ class Program
         await backend.ClearGameCacheAsync(game.Id, game.Source, game.PrefixPath);
 
         // Verify on disk
-        long afterBytes = CompiledCache.Applies(game, backend is MesaBackend)
+        long afterBytes = CompiledCache.Applies(game, backend)
             ? CompiledCache.Stats(game.RawId).Bytes
             : (await backend.GetGameCacheStatsAsync(game.Id, game.Source, game.PrefixPath)).Bytes;
         Console.ForegroundColor = ConsoleColor.Green;
@@ -907,7 +907,7 @@ class Program
             Console.WriteLine($"  - Steam Game Shader Caches: {FormatBytes(info.SteamShaderCacheSizeBytes)}");
         }
 
-        if (backend is MesaBackend)
+        if (backend is MesaBackend or NvidiaBackend)
             Console.WriteLine("Native Steam games keep their Steam cache: only what Shaderless compiled for them is deleted.");
         Console.Write("\nAre you sure you want to purge ALL GPU driver and Steam game shader caches? (y/N): ");
         string? confirm = Console.ReadLine();

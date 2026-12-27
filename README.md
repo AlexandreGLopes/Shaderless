@@ -19,7 +19,7 @@ Shaderless is not affiliated with or endorsed by the SCSKiller project. Bugs in 
 This is a modified version of [cyberps96/Shaderless](https://github.com/cyberps96/Shaderless) v0.3.0-beta (changes made in December 2026). The pre-built release below is the original project's and **doesn't include** these changes: to get them, run this repository from source.
 
 - **[Offline Record](#offline-record-easyanticheat-games)** for two EasyAntiCheat games, *Lords of the Fallen* and *ELDEN RING NIGHTREIGN*
-- **[Separate compiled cache on AMD](#amd-the-compiled-cache-is-kept-apart)**: compare it with the game's, then add, replace or undo
+- **[Separate compiled cache on AMD and NVIDIA](#amd-and-nvidia-the-compiled-cache-is-kept-apart)**: compare it with the game's, then add, replace or undo
 - *ELDEN RING NIGHTREIGN*'s files can be read on Linux
 - **⏹ Stop** button, and a confirmation before very large re-compiles
 - `./build-native.sh --container`, to rebuild the Windows-side helpers on distributions with an old mingw-w64
@@ -106,14 +106,14 @@ exactly what its `.def` lists.
 - **Stale detection & per-game launch options:** Shaderless forwards shader-affecting launch options from Steam, Heroic, Lutris, and Goverlay `bgmod` (such as `VKD3D_CONFIG`, `VKD3D_DISABLE_EXTENSIONS`, `PROTON_VKD3D_LOWLATENCY`, `DXVK_CONFIG`, `RADV_PERFTEST`) into the compiler so the warmed cache matches how the game runs. After a GPU driver update, Proton update, game patch, or shader-affecting launch-option change, affected caches are marked **Stale** (`driver updated`, `Proton updated`, `game updated`, or `launch options changed`), while runtime-only flags (`MANGOHUD`, `gamemoderun`, `PROTON_ENABLE_NVAPI`, `single_queue`, FPS caps) are ignored.
 - **❓ Guide, update notice & crash log:** Click **❓ Guide** in the header anytime to re-open the workflow overview. On startup, Shaderless checks GitHub Releases in the background to let you know if a newer release is out (no self-updater), and automatically records crash/error details in `~/.local/share/shaderless/crash.log` (accessible from **⚙️ Settings**, **🩺 Diagnose**, or `./run-cli.sh logs`).
 
-### AMD: the compiled cache is kept apart
+### AMD and NVIDIA: the compiled cache is kept apart
 
-This applies to games from the native (not Flatpak) **Steam** on a **Mesa** driver. Steam already keeps a shader cache for each game, partly filled with shaders it downloads, so Shaderless never changes it on its own. It compiles into its own folder (`~/.local/share/shaderless/compiled/<appid>/`), and the card then tells you how many shaders are new to the game:
+This applies to games from the native (not Flatpak) **Steam** on a **Mesa** driver or the proprietary **NVIDIA** driver. (On NVIDIA this is new and has only been tested with synthetic files so far; it hasn't been tried on a real game yet.) Steam already keeps a shader cache for each game, partly filled with shaders it downloads, so Shaderless never changes it on its own. It compiles into its own folder (`~/.local/share/shaderless/compiled/<appid>/`), and the card then tells you how many shaders are new to the game:
 
 | Button | What it does |
 |---|---|
-| **Add to Game** | Copies only the missing shaders into the game's cache. Nothing is removed. **This is the one to use.** |
-| **Replace** | Swaps the game's cache for the compiled one. You lose the shaders only the game had, so it's disabled when there is nothing new. |
+| **Add to Game** | Copies only the missing shaders into the game's cache. Nothing is removed. **This is the one to use.** On NVIDIA the new shaders go into new `shaderless_partN` files, which the driver only reads when the game is opened through Steam with Shaderless's Proton hook installed; Add checks that first. |
+| **Replace** | Swaps the game's cache for the compiled one (on NVIDIA, Steam's own `steam_shader_cache` file stays). You lose the shaders only the game had, so it's disabled when there is nothing new. |
 | **Undo** | Restores the cache from the backup made before the last change. |
 | **Clear Cache** | Deletes only what Shaderless compiled. The game's own cache stays. |
 

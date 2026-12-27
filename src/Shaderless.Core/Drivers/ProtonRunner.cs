@@ -1525,7 +1525,7 @@ public class ProtonRunner
 
         // Capture any existing NVIDIA Zstandard dictionary (_NVDICT_) and descriptor-promotion compiler mode before a full reset
         // deletes old cache files, so newly compiled shaders produce 100% matching (k0, k1) TOC keys and dictionary IDs.
-        var nvidiaDonorRoots = GetNvidiaDictionaryDonorRoots(game, glCache, gameCompatData);
+        var nvidiaDonorRoots = GetNvidiaDictionaryDonorRoots(game, glCache, gameCompatData, compiledApart: compiledCachePath != null);
         var nvidiaDictSeed = CaptureNvidiaDictionarySeed(nvidiaDonorRoots);
         bool disableNvidiaPromo = ShouldDisableNvidiaDescriptorPromotion(game, glCache, nvidiaDonorRoots, gameCompatData);
         string? explicitNvPromo = null;
@@ -4063,7 +4063,7 @@ public class ProtonRunner
         try
         {
             // a game compiled apart only has that folder finalized: nothing is applied to its cache or folder by itself
-            if (compiledCachePath == null && Shaderless.Core.Games.CompiledCache.Applies(game, DriverDetector.MesaDetected))
+            if (compiledCachePath == null && Shaderless.Core.Games.CompiledCache.Applies(game, DriverDetector.MesaDetected, DriverDetector.NvidiaDetected))
                 compiledCachePath = Shaderless.Core.Games.CompiledCache.PathFor(game.RawId);
             string targetCachePath = compiledCachePath ?? (game.Source == GameSource.Steam
                 ? GetSteamShaderCachePath(game.Id, game.InstallPath, game.PrefixPath)
@@ -4314,7 +4314,8 @@ public class ProtonRunner
         byte[] TocEntry24,
         byte[] BinRecord);
 
-    private static IReadOnlyList<string> GetNvidiaDictionaryDonorRoots(GameInfo game, string glCache, string gameCompatData)
+    /// <param name="compiledApart">The compile writes to its own folder (6.8): the game's own GLCache joins the donors, only to be read.</param>
+    internal static IReadOnlyList<string> GetNvidiaDictionaryDonorRoots(GameInfo game, string glCache, string gameCompatData, bool compiledApart = false)
     {
         var roots = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -4328,6 +4329,8 @@ public class ProtonRunner
         }
 
         AddRoot(glCache);
+        if (compiledApart && game.Source == GameSource.Steam)
+            AddRoot(Path.Combine(GetSteamShaderCachePath(game.Id, game.InstallPath, game.PrefixPath), "nvidiav1", "GLCache"));
         if (!string.IsNullOrEmpty(game.GlCachePath))
             AddRoot(Path.Combine(game.GlCachePath, "GLCache"));
         if (!string.IsNullOrEmpty(game.PrefixPath))
@@ -4346,7 +4349,7 @@ public class ProtonRunner
         return roots;
     }
 
-    private static bool TryExtractNvidiaDictRecord(
+    internal static bool TryExtractNvidiaDictRecord(
         string binPath,
         string tocPath,
         out uint dictId,
@@ -5263,13 +5266,13 @@ public class ProtonRunner
     /// Detects whether a game's NVIDIA GLCache hit NVIDIA's legacy single-file ~2.09 GiB signed 32-bit offset ceiling
     /// before multi-part cache splitting was introduced, so Shaderless can automatically flag and heal it on re-compile.
     /// </summary>
-    public static bool IsNvidiaCacheTruncated(GameInfo game, string? steamRoot = null)
+    public static bool IsNvidiaCacheTruncated(GameInfo game, string? steamRoot = null, string? compiledCachePath = null)
     {
         try
         {
-            string targetCachePath = game.Source == GameSource.Steam
+            string targetCachePath = compiledCachePath ?? (game.Source == GameSource.Steam
                 ? Path.Combine(steamRoot ?? ResolveSteamRoot(game.Id, game.InstallPath, game.PrefixPath), "steamapps", "shadercache", game.RawId)
-                : GetNonSteamShaderCachePath(game.Id, game.PrefixPath);
+                : GetNonSteamShaderCachePath(game.Id, game.PrefixPath));
 
             string glCache = Path.Combine(targetCachePath, "nvidiav1", "GLCache");
             if (!Directory.Exists(glCache)) return false;
@@ -7364,10 +7367,36 @@ public class ProtonRunner
     public static void RefreshInstalledProtonShaderCacheSettings(AppSettings? settings = null) =>
         EnsureProtonLocalShaderCacheSetting(string.Empty, null, settings);
 
+    static string ShaderCacheHookTag(AppSettings settings) => $"shaderless-glcache-merge-v7 max_gb={settings.EffectiveMaxCacheSizeGb}";
+
+    /// <summary>Makes sure the Proton the game runs with has the current user_settings.py, which is what makes the driver read
+    /// the <c>shaderless_partN</c> files (6.8, item 5). Returns why it can't be relied on, or null.</summary>
+    internal static string? EnsureShaderCacheHook(GameInfo game)
+    {
+        try
+        {
+            string? protonPath = FindProtonBinaryForGame(game);
+            string? protonDir = protonPath == null ? null : Path.GetDirectoryName(protonPath);
+            if (protonDir == null || !Directory.Exists(protonDir))
+                return "the Proton this game runs with wasn't found, so the shader cache hook can't be checked";
+            var settings = Shaderless.Core.SettingsManager.Load();
+            string file = Path.Combine(protonDir, "user_settings.py");
+            if (!File.Exists(file) || !File.ReadAllText(file).Contains(ShaderCacheHookTag(settings), StringComparison.Ordinal))
+                EnsureProtonLocalShaderCacheSetting(string.Empty, protonPath, settings);
+            return File.Exists(file) && File.ReadAllText(file).Contains(ShaderCacheHookTag(settings), StringComparison.Ordinal)
+                ? null
+                : $"the shader cache hook isn't installed in {protonDir} (without it the driver doesn't read the new cache files)";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return $"the shader cache hook can't be checked ({e.Message})";
+        }
+    }
+
     internal static void EnsureProtonLocalShaderCacheSetting(string compatData, string? protonPath = null, AppSettings? settings = null)
     {
         var effectiveSettings = settings ?? Shaderless.Core.SettingsManager.Load();
-        string versionTag = $"shaderless-glcache-merge-v7 max_gb={effectiveSettings.EffectiveMaxCacheSizeGb}";
+        string versionTag = ShaderCacheHookTag(effectiveSettings);
         string settingsContent = BuildProtonUserSettingsScript(effectiveSettings);
 
         var targetDirs = new List<string>();

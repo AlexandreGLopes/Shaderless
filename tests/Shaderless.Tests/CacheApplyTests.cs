@@ -138,13 +138,19 @@ public class CacheApplyTests
     }
 
     [TestMethod]
-    public void Scope_IsNativeSteamOnMesaOnly()
+    public void Scope_IsNativeSteamOnMesaOrNvidia()
     {
         Assert.IsTrue(CompiledCache.Applies(_game, mesa: true));
-        Assert.IsFalse(CompiledCache.Applies(_game, mesa: false), "NVIDIA keeps the current flow");
-        Assert.IsFalse(CompiledCache.Applies(_game with { Id = "flatpak_1234567", IsFlatpak = true }, true));
-        Assert.IsFalse(CompiledCache.Applies(_game with { Source = GameSource.Heroic }, true));
-        Assert.IsFalse(CompiledCache.Applies(_game with { Source = GameSource.Lutris }, true));
+        Assert.IsTrue(CompiledCache.Applies(_game, new MesaBackend()));
+        Assert.IsTrue(CompiledCache.Applies(_game, new NvidiaBackend()));
+        Assert.IsFalse(CompiledCache.Applies(_game, mesa: false), "no driver with a separate cache");
+        Assert.IsFalse(CompiledCache.Applies(_game, null));
+        foreach (var other in new[] { _game with { Id = "flatpak_1234567", IsFlatpak = true }, _game with { Source = GameSource.Heroic },
+                     _game with { Source = GameSource.Lutris } })
+        {
+            Assert.IsFalse(CompiledCache.Applies(other, mesa: true), other.Id);
+            Assert.IsFalse(CompiledCache.Applies(other, mesa: false, nvidia: true), other.Id);
+        }
     }
 
     // ---- compare, add, replace ----

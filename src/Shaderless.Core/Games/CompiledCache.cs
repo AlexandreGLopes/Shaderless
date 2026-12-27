@@ -34,19 +34,26 @@ public sealed record CacheApplyOptions
     public string ProcRoot { get; init; } = "/proc";
     public long LargeAddThreshold { get; init; } = 200_000;
     public Func<string, long> FreeSpace { get; init; } = path => new DriveInfo(path).AvailableFreeSpace;
+    /// <summary>NVIDIA: the most a new <c>shaderless_partN.bin</c> may hold (the driver truncates at 2 GiB).</summary>
+    public long MaxPartBytes { get; init; } = ProtonRunner.DefaultMaxNvidiaPartBytes;
+    /// <summary>NVIDIA: why the Proton hook that makes the driver read new parts can't be relied on, or null. Reinstalls it when it is old.</summary>
+    public Func<GameInfo, string?> HookCheck { get; init; } = ProtonRunner.EnsureShaderCacheHook;
     /// <summary>Tests: called after each step, to interrupt there.</summary>
     internal Action<string>? Checkpoint { get; init; }
 }
 
-/// <summary>A native Steam game on Mesa is compiled into <c>&lt;DataDir&gt;/compiled/&lt;appid&gt;/</c>; only an explicit
-/// Add or Replace writes to the cache the game reads, with a backup first (docs/offline-eac-session.md, 6.2).</summary>
+/// <summary>A native Steam game on Mesa or the NVIDIA driver is compiled into <c>&lt;DataDir&gt;/compiled/&lt;appid&gt;/</c>; only an explicit
+/// Add or Replace writes to the cache the game reads, with a backup first (docs/offline-eac-session.md, 6.2 and 6.8).</summary>
 public static class CompiledCache
 {
-    const string FozFolder = "mesa_shader_cache_sf", TmpSuffix = ".shaderless-tmp", ManifestName = "manifest.json";
+    const string TmpSuffix = ".shaderless-tmp", ManifestName = "manifest.json";
     const int BackupsKept = 2;
 
-    public static bool Applies(GameInfo game, bool mesa) =>
-        mesa && game.Source == GameSource.Steam && !game.IsFlatpak &&
+    public static bool Applies(GameInfo game, IDriverBackend? driver) => Applies(game, driver is MesaBackend, driver is NvidiaBackend);
+
+    /// <summary>Native Steam game, Mesa or the proprietary NVIDIA driver. Flatpak, Heroic and Lutris keep the direct flow.</summary>
+    public static bool Applies(GameInfo game, bool mesa, bool nvidia = false) =>
+        (mesa || nvidia) && game.Source == GameSource.Steam && !game.IsFlatpak &&
         !ProtonRunner.IsFlatpakGame(game.Id, game.InstallPath, game.PrefixPath) && OfflineSessionStore.IsValidAppId(game.RawId);
 
     public static string Root => Path.Combine(AppPaths.DataDir, "compiled");
@@ -102,53 +109,19 @@ public static class CompiledCache
 
     // ---- comparison ----
 
-    /// <summary>Driver folders (&lt;key&gt;/&lt;gpu&gt;, relative to mesa_shader_cache_sf) with a database under <paramref name="root"/>.</summary>
-    static List<string> DriverFolders(string root)
-    {
-        string sf = Path.Combine(root, FozFolder);
-        var list = new List<string>();
-        if (!Directory.Exists(sf)) return list;
-        foreach (var key in Directory.GetDirectories(sf))
-            foreach (var gpu in Directory.GetDirectories(key))
-                if (FozDb.Exists(gpu))
-                    list.Add(Path.GetRelativePath(sf, gpu));
-        list.Sort(StringComparer.Ordinal);
-        return list;
-    }
+    static List<FolderDiff> Diff(string source, string gameCache, CacheApplyOptions o) =>
+        [.. CacheFormats.All.SelectMany(f => f.Diff(source, gameCache, o))];
 
-    sealed record FolderDiff(string Relative, string SourceDir, string TargetDir, List<FozRecord> Source, List<FozRecord> New, long Common, long OnlyGame);
+    public static CacheComparison Compare(string source, string gameCache) => Compare(source, gameCache, new CacheApplyOptions());
 
-    static List<FolderDiff> Diff(string source, string gameCache)
-    {
-        var result = new List<FolderDiff>();
-        foreach (var relative in DriverFolders(source))
-        {
-            string from = Path.Combine(source, FozFolder, relative), to = Path.Combine(gameCache, FozFolder, relative);
-            if (!File.Exists(Path.Combine(from, FozDb.DataName)) || !File.Exists(Path.Combine(from, FozDb.IndexName))) continue;
-            var compiled = FozDb.Read(from, tolerateTornTail: true);
-            if (compiled.Count == 0) continue;   // an empty database never replaces anything
-            var game = FozDb.Exists(to) ? FozDb.Read(to) : [];
-            var have = game.Select(r => r.Key).ToHashSet();
-            var seen = new HashSet<FozKey>();
-            var add = new List<FozRecord>();
-            long common = 0;
-            foreach (var r in compiled)
-            {
-                if (!seen.Add(r.Key)) continue;
-                if (have.Contains(r.Key)) common++;
-                else add.Add(r);
-            }
-            result.Add(new(relative, from, to, compiled, add, common, have.Count - common));
-        }
-        return result;
-    }
-
-    public static CacheComparison Compare(string source, string gameCache)
+    internal static CacheComparison Compare(string source, string gameCache, CacheApplyOptions o)
     {
         try
         {
-            var diff = Diff(source, gameCache);
-            return new(diff.Sum(d => (long)d.New.Count), diff.Sum(d => d.Common), diff.Sum(d => d.OnlyGame));
+            var diff = Diff(source, gameCache, o);
+            if (diff.Count == 0) return new(0, 0, 0);
+            return new(diff.Sum(d => d.New), diff.Sum(d => d.Common),
+                diff.Sum(d => d.OnlyGame) + CacheFormats.All.Sum(f => f.OnlyGameElsewhere(source, gameCache)));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return new(0, 0, 0, e.Message); }
     }
@@ -159,13 +132,11 @@ public static class CompiledCache
     public static CacheApplyInfo Summarize(GameInfo game)
     {
         string source = PathFor(game.RawId), target = GameCachePath(game);
-        var folders = DriverFolders(source);
+        var watched = CacheFormats.All.SelectMany(f => f.WatchedFiles(source, target)).ToList();
         bool hasBackup = LatestApplied(game.RawId) != null;
-        if (folders.Count == 0) return new CacheApplyInfo(Stats(game.RawId).Bytes, 0, 0, 0, hasBackup);
+        if (!Directory.Exists(source) || watched.Count == 0) return new CacheApplyInfo(Stats(game.RawId).Bytes, 0, 0, 0, hasBackup);
 
-        var stamp = string.Join(';', folders.SelectMany(f => new[] { source, target }
-            .SelectMany(root => new[] { FozDb.DataName, FozDb.IndexName }.Select(n => new FileInfo(Path.Combine(root, FozFolder, f, n)))))
-            .Select(i => i.Exists ? $"{i.FullName}:{i.Length}:{i.LastWriteTimeUtc.Ticks}" : i.FullName));
+        var stamp = string.Join(';', watched.Select(f => new FileInfo(f)).Select(i => i.Exists ? $"{i.FullName}:{i.Length}:{i.LastWriteTimeUtc.Ticks}" : i.FullName));
         if (!_comparisons.TryGetValue(source, out var cached) || cached.Stamp != stamp)
         {
             cached = (stamp, Compare(source, target));
@@ -288,7 +259,7 @@ public static class CompiledCache
         return Convert.ToHexString(SHA256.HashData(f));
     }
 
-    static void CopyDurably(string from, string to)
+    internal static void CopyDurably(string from, string to)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(to)!);
         using var source = File.OpenRead(from);
@@ -303,7 +274,7 @@ public static class CompiledCache
     {
         foreach (var dir in m.Files.Select(f => Path.GetDirectoryName(Abs(m, f))!).Distinct())
             if (Directory.Exists(dir))
-                foreach (var tmp in Directory.GetFiles(dir, "foz_cache*" + TmpSuffix))
+                foreach (var tmp in Directory.GetFiles(dir, "*" + TmpSuffix))
                     File.Delete(tmp);
     }
 
@@ -311,7 +282,7 @@ public static class CompiledCache
     static void Restore(string backup, Manifest m, IEnumerable<BackupFile> files, Action<string>? checkpoint = null)
     {
         foreach (var file in files.OrderBy(f => Path.GetDirectoryName(f.Path), StringComparer.Ordinal)
-                     .ThenBy(f => Path.GetFileName(f.Path) == FozDb.DataName ? 0 : 1))
+                     .ThenBy(f => CacheFormats.IsIndexFile(f.Path) ? 1 : 0))
         {
             string target = Abs(m, file);
             if (!file.Existed) File.Delete(target);
@@ -386,9 +357,8 @@ public static class CompiledCache
     {
         try
         {
-            foreach (var dir in m.Files.Select(f => Path.GetDirectoryName(Abs(m, f))!).Distinct())
-                if (FozDb.Exists(dir)) FozDb.Read(dir);
-            return true;
+            return m.Files.Select(f => Path.GetDirectoryName(Abs(m, f))!).Distinct()
+                .All(dir => !Directory.Exists(dir) || CacheFormats.All.All(f => f.Coherent(dir)));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
@@ -400,7 +370,8 @@ public static class CompiledCache
     /// <summary>Why <paramref name="dir"/> can't be used as --from, or null.</summary>
     public static string? SourceProblem(GameInfo game, string dir)
     {
-        if (!Directory.Exists(Path.Combine(dir, FozFolder))) return $"{dir} has no {FozFolder} folder";
+        if (!Directory.Exists(Path.Combine(dir, "mesa_shader_cache_sf")) && !Directory.Exists(Path.Combine(dir, "nvidiav1", "GLCache")))
+            return $"{dir} has no compiled shader cache folder";
         if (!File.Exists(Path.Combine(dir, "shaderless_runtime.stamp"))) return $"{dir} wasn't compiled by Shaderless (no shaderless_runtime.stamp)";
         return AppPaths.GetCanonicalPath(dir) == AppPaths.GetCanonicalPath(GameCachePath(game)) ? $"{dir} is the game's own cache" : null;
     }
@@ -409,7 +380,7 @@ public static class CompiledCache
     {
         static CacheApplyResult Refused(string why) => new(CacheApplyStatus.Refused, why.TrimEnd('.') + ". Nothing was changed.");
 
-        if (!Applies(game, mesa: true)) return Refused("Only a native Steam game on Mesa has a separate compiled cache");
+        if (!Applies(game, mesa: true, nvidia: true)) return Refused("Only a native Steam game on Mesa or the NVIDIA driver has a separate compiled cache");
         if (o.From != null && SourceProblem(game, o.From) is { } sourceProblem) return Refused(sourceProblem);
         using var gate = TryGate(game);
         if (gate == null) return Refused($"'{game.Name}' is busy: a compile or another change to its cache is in progress");
@@ -421,10 +392,10 @@ public static class CompiledCache
         Manifest? manifest = null;
         try
         {
-            var diff = Diff(source, cache);
+            var diff = Diff(source, cache, o);
             if (diff.Count == 0) return new(CacheApplyStatus.Nothing, "Nothing is compiled for this game yet.");
-            long added = diff.Sum(d => (long)d.New.Count), lost = diff.Sum(d => d.OnlyGame);
-            var changed = diff.Where(d => kind == "add" ? d.New.Count > 0 : d.New.Count > 0 || d.OnlyGame > 0).ToList();
+            long added = diff.Sum(d => d.New), lost = diff.Sum(d => d.Lost);
+            var changed = diff.Where(d => kind == "add" ? d.New > 0 : d.New > 0 || d.Lost > 0).ToList();
             if (changed.Count == 0)
                 return new(CacheApplyStatus.Nothing, "Nothing new: the game already has all of these.");
             if (kind == "add" && added > o.LargeAddThreshold && !o.Yes)
@@ -434,17 +405,20 @@ public static class CompiledCache
                 return new(CacheApplyStatus.NeedsConfirmation, $"Replace swaps the game's cache for the compiled one: the game would lose " +
                     $"{lost:N0} shaders and gain {added:N0}.");
 
-            string[] names = [FozDb.DataName, FozDb.IndexName];   // data is always written first
-            var files = changed.SelectMany(d => names.Select(n => Path.Combine(d.TargetDir, n))).ToList();
-            if (FilesInUse(files, o) is { } inUse) return Refused(inUse);
             foreach (var d in changed)
-                if (File.Exists(Path.Combine(d.TargetDir, FozDb.DataName)) != File.Exists(Path.Combine(d.TargetDir, FozDb.IndexName)))
-                    return Refused($"{d.TargetDir} has only one of the two cache files");
+                if (d.Format.Check(d, kind, o) is { } why) return Refused(why);
+            var files = changed.SelectMany(d => d.Format.Files(d, kind, o)).Distinct(StringComparer.Ordinal).ToList();
+            if (FilesInUse(files.Concat(changed.SelectMany(d => d.Format.Guarded(d))).Distinct(StringComparer.Ordinal), o) is { } inUse)
+                return Refused(inUse);
+            if (changed.Any(d => d.Format is NvdcFormat))
+            {
+                // the Proton script that joins the cache files runs when the game is opened through Steam
+                if (ProtonLaunchRunning(game, o.ProcRoot)) return Refused("Steam is opening this game (its Proton script is running). Wait for it to start or close it");
+                if (changed.Any(d => d.Format.NeedsHook(d, kind)) && o.HookCheck(game) is { } hook) return Refused(hook);
+            }
 
             long existing = files.Sum(f => File.Exists(f) ? new FileInfo(f).Length : 0);
-            long incoming = changed.Sum(d => kind == "add"
-                ? d.New.Sum(r => r.PayloadSize + 120L)
-                : names.Sum(n => new FileInfo(Path.Combine(d.SourceDir, n)).Length));
+            long incoming = changed.Sum(d => d.Format.IncomingBytes(d, kind));
             const long margin = 64L * 1024 * 1024;
             Directory.CreateDirectory(backup);
             Directory.CreateDirectory(cache);
@@ -463,7 +437,7 @@ public static class CompiledCache
             foreach (var f in manifest.Files)
             {
                 if (!f.Existed) { entries.Add(f); continue; }
-                string target = Path.Combine(cache, f.Path), copy = Path.Combine(backup, "files", f.Path);
+                string target = Path.Combine(cache, f.Path), copy = Path.Combine(backup, Stored(f));
                 CopyDurably(target, copy);
                 string hash = Hash(copy)!;
                 if (hash != Hash(target)) throw new IOException($"the backup of {target} doesn't match it");
@@ -471,44 +445,23 @@ public static class CompiledCache
             }
             o.Checkpoint?.Invoke("backup");
 
-            var renames = new List<(string Tmp, string Target)>();
+            var ops = new List<StagedOp>();
             for (int i = 0; i < changed.Count; i++)
             {
                 var d = changed[i];
                 Directory.CreateDirectory(d.TargetDir);
-                string data = Path.Combine(d.TargetDir, FozDb.DataName), index = Path.Combine(d.TargetDir, FozDb.IndexName);
-                string dataTmp = Temp(data), indexTmp = Temp(index);
-                long expected;
-                if (kind == "add")
+                foreach (var op in d.Format.Stage(d, kind, Temp, o))
                 {
-                    expected = (FozDb.Exists(d.TargetDir) ? FozDb.Read(d.TargetDir).Count : 0) + d.New.Count;
-                    FozDb.WriteAppended(d.TargetDir, d.SourceDir, d.New, dataTmp, indexTmp);
-                }
-                else
-                {
-                    // the entries read by the comparison: a partial tail of the source is left out
-                    var records = d.Source;
-                    expected = records.Count;
-                    CopyDurably(Path.Combine(d.SourceDir, FozDb.DataName), dataTmp);
-                    CopyDurably(Path.Combine(d.SourceDir, FozDb.IndexName), indexTmp);
-                    FozDb.Read(dataTmp, indexTmp, tolerateTornTail: true, verifyPayloads: true, out long valid);
-                    using var trim = new FileStream(indexTmp, FileMode.Open, FileAccess.Write);
-                    trim.SetLength(valid);
-                }
-                if (FozDb.Read(dataTmp, indexTmp, false, false, out _).Count != expected)
-                    throw new IOException($"the new cache for {d.TargetDir} doesn't hold what it should");
-                foreach (var (tmp, target) in new[] { (dataTmp, data), (indexTmp, index) })
-                {
-                    renames.Add((tmp, target));
-                    string relative = Path.GetRelativePath(cache, target);
-                    int at = entries.FindIndex(e => e.Path == relative);
-                    entries[at] = entries[at] with { After = Hash(tmp) };
+                    ops.Add(op);
+                    if (op.Tmp == null) continue;
+                    int at = entries.FindIndex(e => e.Path == Path.GetRelativePath(cache, op.Target));
+                    entries[at] = entries[at] with { After = Hash(op.Tmp) };
                 }
                 o.Checkpoint?.Invoke($"tmp:{i}");
             }
 
             // the game may have been started while the copies were written
-            if ((BlockReason(game, o) ?? FilesInUse(files, o) ??
+            if ((BlockReason(game, o) ?? FilesInUse(files.Concat(changed.SelectMany(d => d.Format.Guarded(d))), o) ??
                     (files.Any(f => Stamp(f) != stamps[f]) ? "the game's cache changed meanwhile" : null)) is { } late)
             {
                 RemoveTemps(manifest);
@@ -519,11 +472,12 @@ public static class CompiledCache
             manifest = manifest with { State = Applying, Files = entries };
             WriteManifest(backup, manifest);
             o.Checkpoint?.Invoke("journal");
-            foreach (var (tmp, target) in renames)
+            foreach (var (target, tmp) in ops)
             {
-                File.Move(tmp, target, overwrite: true);
+                if (tmp != null) File.Move(tmp, target, overwrite: true);
+                else File.Delete(target);
                 OfflineSessionStore.SyncDirectory(Path.GetDirectoryName(target)!);
-                o.Checkpoint?.Invoke($"renamed:{Path.GetFileName(target)}");
+                o.Checkpoint?.Invoke($"{(tmp != null ? "renamed" : "deleted")}:{Path.GetFileName(target)}");
             }
             WriteManifest(backup, manifest with { State = Applied });
             o.Checkpoint?.Invoke("applied");
@@ -552,6 +506,28 @@ public static class CompiledCache
             }
             return new(CacheApplyStatus.Failed, $"{e.Message.TrimEnd('.')}. {undone}");
         }
+    }
+
+    /// <summary>A Proton script (the one that runs the hook) is running for this game's AppId.</summary>
+    static bool ProtonLaunchRunning(GameInfo game, string procRoot)
+    {
+        try
+        {
+            foreach (var dir in Directory.EnumerateDirectories(procRoot))
+            {
+                if (!Path.GetFileName(dir).All(char.IsAsciiDigit)) continue;
+                try
+                {
+                    var args = File.ReadAllText(Path.Combine(dir, "cmdline")).Split('\0');
+                    if (!args.Any(a => Path.GetFileName(a) == "proton")) continue;
+                    var env = File.ReadAllText(Path.Combine(dir, "environ")).Split('\0');
+                    if (env.Contains($"SteamAppId={game.RawId}") || env.Contains($"SteamGameId={game.RawId}")) return true;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return false;
     }
 
     static void TrimBackups(string key)

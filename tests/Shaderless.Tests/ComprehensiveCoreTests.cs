@@ -200,7 +200,7 @@ public class ComprehensiveCoreTests
     [TestMethod]
     public async Task Test_DriverBackend_ClearGameCache_RemovesTargetCache()
     {
-        // NVIDIA keeps clearing the Steam cache; on Mesa a native Steam game only clears what Shaderless compiled (CacheApplyTests)
+        // native Steam, on NVIDIA as on Mesa (6.8): only what Shaderless compiled is cleared, never the cache Steam and the game use
         var backend = new NvidiaBackend();
         string fakeAppId = "9999999";
         string rootAppDir = ProtonRunner.GetSteamShaderCachePath(fakeAppId);
@@ -208,21 +208,22 @@ public class ComprehensiveCoreTests
         Directory.CreateDirectory(fakeCacheDir);
         string fakeFile = Path.Combine(fakeCacheDir, "test_shader.bin");
         await File.WriteAllBytesAsync(fakeFile, new byte[1024 * 64]);
+        string compiledFile = Path.Combine(Shaderless.Core.Games.CompiledCache.PathFor(fakeAppId), "nvidiav1", "GLCache", "a", "b", "steamapp_merged_shader_cache.bin");
+        Directory.CreateDirectory(Path.GetDirectoryName(compiledFile)!);
+        await File.WriteAllBytesAsync(compiledFile, new byte[1024]);
 
         try
         {
-            // Verify stats before
             var (bytesBefore, filesBefore, _) = await backend.GetGameCacheStatsAsync(fakeAppId, GameSource.Steam);
             Assert.AreEqual(64 * 1024, bytesBefore);
             Assert.AreEqual(1, filesBefore);
 
-            // Clear cache
             await backend.ClearGameCacheAsync(fakeAppId, GameSource.Steam);
 
-            // Verify stats after
-            var (bytesAfter, filesAfter, _) = await backend.GetGameCacheStatsAsync(fakeAppId, GameSource.Steam);
-            Assert.AreEqual(0L, bytesAfter);
-            Assert.AreEqual(0, filesAfter);
+            Assert.IsFalse(File.Exists(compiledFile));
+            Assert.IsTrue(File.Exists(fakeFile), "the game's own cache stays");
+            var (bytesAfter, _, _) = await backend.GetGameCacheStatsAsync(fakeAppId, GameSource.Steam);
+            Assert.AreEqual(64 * 1024, bytesAfter);
         }
         finally
         {

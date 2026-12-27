@@ -105,7 +105,7 @@ public class ShaderCompilerCoordinator
         CompileWork.RestoreBatches(workingDir);
 
         // native Steam on Mesa compiles apart: the game's cache is only written by an explicit Add or Replace
-        string? compiledPath = CompiledCache.Applies(game, _driverBackend is MesaBackend) ? CompiledCache.PathFor(game.RawId) : null;
+        string? compiledPath = CompiledCache.Applies(game, _driverBackend) ? CompiledCache.PathFor(game.RawId) : null;
 
         // Resolve the real game / Shipping executable using Shaderless.Engine's GameFiles resolver
         string rawExe = !string.IsNullOrEmpty(game.ExecutablePath)
@@ -170,7 +170,7 @@ public class ShaderCompilerCoordinator
             ? CompiledCache.Stats(game.RawId).Bytes
             : (await _driverBackend.GetGameCacheStatsAsync(game.Id, game.Source, game.PrefixPath)).Bytes;
         var (existingVerified, _) = ProtonRunner.VerifyCacheInstalled(game, compiledCachePath: compiledPath);
-        bool cacheTruncated = driverInfo.Vendor == GpuVendor.Nvidia && ProtonRunner.IsNvidiaCacheTruncated(game);
+        bool cacheTruncated = driverInfo.Vendor == GpuVendor.Nvidia && ProtonRunner.IsNvidiaCacheTruncated(game, compiledCachePath: compiledPath);
         string? runtimeRebuildReason =
             (string.Equals(game.StaleReason, "driver updated", StringComparison.Ordinal) ||
              string.Equals(game.StaleReason, "Proton updated", StringComparison.Ordinal) ||

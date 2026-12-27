@@ -209,6 +209,12 @@ public class NvidiaBackend : IDriverBackend
     {
         await Task.Run(() =>
         {
+            // native Steam: only what Shaderless compiled; the cache Steam and the game use (and the backups) stays
+            if (source == GameSource.Steam && !ProtonRunner.IsFlatpakGame(gameId, null, prefixPath))
+            {
+                Shaderless.Core.Games.CompiledCache.Clear(gameId, ProtonRunner.GetRawGameId(gameId));
+                return;
+            }
             if (source == GameSource.Steam)
             {
                 string targetPath = ProtonRunner.GetSteamShaderCachePath(gameId, null, prefixPath);
@@ -255,10 +261,12 @@ public class NvidiaBackend : IDriverBackend
         // 1. Clear Global GPU Driver Cache
         await ClearCacheAsync(cancellationToken);
 
-        // 2. Clear All Steam Game Shader Caches across Native & Flatpak Steam
+        // 2. Flatpak Steam's game caches; for native Steam games only what Shaderless compiled
         await Task.Run(() =>
         {
-            foreach (var steamShaderCache in ProtonRunner.GetAllSteamShaderCacheRoots())
+            Shaderless.Core.Games.CompiledCache.ClearAll();
+            foreach (var steamShaderCache in ProtonRunner.GetAllSteamShaderCacheRoots()
+                         .Where(r => r.Contains("/.var/app/", StringComparison.Ordinal)))
             {
                 var dirs = Directory.GetDirectories(steamShaderCache);
                 foreach (var dir in dirs)

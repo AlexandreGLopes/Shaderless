@@ -319,6 +319,16 @@ Registrar os resultados nesta seção, com data, antes da Fase 1.
 9. **Compilações antigas.** Um cache do jogo com `shaderless_runtime.stamp` foi gravado por compilação direta (como o do Nightreign neste notebook) e é tratado como cache do jogo normal. Não migrar nada.
 10. **Testes** em pastas temporárias, com pares NVDC sintéticos (cabeçalho, `_NVDICT_`, registros com carga qualquer): contagens, `Add` idempotente, `Add` que não altera arquivos existentes, limite de parte respeitado, recusa por cabeçalho diferente, `Add` aceito com dicionário diferente e parte nova começando pelo `_NVDICT_` do compilado, `Replace` preservando `steam_shader_cache`, interrupção entre `.bin` e `.toc`, item 1 movendo para backup em vez de apagar, Mesa sem regressão.
 
+#### Fase 1: o que foi implementado (27/12/2026)
+
+- **Item 1.** `PrepareDriverCachesForWarmer(..., backupKey)` lista o que o reset apagaria (`.bin`/`.toc` do `GLCache`, `*.cache*` do vkd3d, `vkd3d-proton.cache` da pasta do jogo, `DXVK_state_cache` e demais pastas) e o move com `CompiledCache.MoveToBackup`. Se o backup falhar (sem espaço, erro de E/S), nada é apagado, o carimbo não é gravado e a compilação para com o motivo. Vale quando o compilador grava no cache do próprio jogo e a NVIDIA foi detectada (Flatpak, Heroic e Lutris, e a Steam nativa antes do item 2). A pasta de backup é o AppId para Steam nativa; para as demais, `<fonte>-<id>`. A restauração é pelo `Undo` (Steam nativa) ou, à mão, de `files/`. Uma interrupção é desfeita pelo `Recover`, chamado no scan.
+- **Itens 2 e 3.** `CompiledCache.Applies(game, driver)` vale para Mesa ou NVIDIA. O compilador grava em `<DataDir>/compiled/<appid>/nvidiav1/GLCache/…`; o `GLCache` do jogo entra só como doador de dicionário. Formatos em `CompiledCacheFormat.cs` (`ICacheFormat`, `FossilizeFormat`) e `NvdcFormat.cs`; o motor (backup, `Undo`, `Recover`, travas) é o mesmo.
+- **Item 4.** Chaves lidas de todos os `.toc` de cada pasta-folha, sem `_NVDICT_`. Pasta-folha só do jogo conta em `only in the game's`; o que o `Replace` perderia exclui as chaves do `steam_shader_cache`, que ele preserva.
+- **Item 5.** Uma `shaderless_partN` por dicionário de origem (e mais de uma se passar do limite), `_NVDICT_` primeiro. O cabeçalho do jogo comparado é o dos arquivos que não são `steam_shader_cache` (se só houver esse, o dele). Exige o hook atual (`EnsureShaderCacheHook`, reinstala se estiver velho).
+- **Itens 6 e 7.** `Replace` troca os pares compilados e apaga os do jogo que não têm par compilado, menos `steam_shader_cache`. Recusa com `steamapp_shader_cache*` aberto, com um processo `proton` do AppId rodando (cmdline e `SteamAppId` no `environ`) e sem o hook quando cria `shaderless_partN`.
+- **Itens 8 e 9.** UI e CLI já eram por `Applies`; `Clear Cache` e `Clear All Caches` na NVIDIA nativa agora apagam só a pasta compilada. Nada é migrado.
+- **Item 10.** `NvidiaBackupTests.cs` e `NvdcCacheTests.cs`; os testes da Mesa continuam passando. Falham só as 2 já conhecidas.
+
 #### Fora do escopo
 
 - Ler ou converter as cargas (a carga não é descomprimida em nenhum momento).
@@ -372,6 +382,6 @@ Só abrir online depois de 1 a 4 passarem.
    - Abertura normal pelo mesmo wrapper, sem pedido: abriu com o EAC e com a pasta intacta.
    - Nightreign, 26/12/2026: concluído. 5 min de jogo; a limpeza terminou cerca de 3 s depois de o jogo fechar.
 5. Fase 4.
-   - 6.8 (cache separado na NVIDIA): especificada em 27/12/2026. Fase 0 concluída no mesmo dia (sessões 1 e 2); falta só o teste sem o hook, que não bloqueia. Fase 1 pronta para implementar; o item 1 pode ir num commit próprio antes do resto.
+   - 6.8 (cache separado na NVIDIA): especificada em 27/12/2026. Fase 0 concluída no mesmo dia (sessões 1 e 2); falta só o teste sem o hook, que não bloqueia. Fase 1: código e testes concluídos em 27/12/2026 (item 1 num commit próprio, itens 2 a 10 em outro). Falta o teste manual no notebook (seção 6.8, 'Teste manual').
 
 Uma fase por commit, sem `Co-Authored-By` e sem aspas duplas na mensagem. Manter mínimas as mudanças em `upstream/`. Parar e devolver a dúvida se algum fato da seção 2 não se confirmar ou se for preciso instalar arquivos na pasta do jogo por outro caminho que não o wrapper.

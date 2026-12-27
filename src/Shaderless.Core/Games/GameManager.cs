@@ -238,7 +238,7 @@ public class GameManager
                 string? staleReason = null;
 
                 // native Steam on Mesa: what Shaderless compiled lives apart from the game's cache
-                string? compiledPath = CompiledCache.Applies(g, driverBackend is MesaBackend) ? CompiledCache.PathFor(g.RawId) : null;
+                string? compiledPath = CompiledCache.Applies(g, driverBackend) ? CompiledCache.PathFor(g.RawId) : null;
                 CacheApplyInfo? apply = null;
                 long stateBytes = cacheBytes;
                 // an interrupted backup of a reset (NVIDIA, 6.8 item 1) is finished or undone here
@@ -290,7 +290,7 @@ public class GameManager
                             rec.CompiledAt)
                             ?? RecorderManager.GetWarmedStampMismatchReason(g.Id, currentDriverVersion, currentProton)
                             ?? ProtonRunner.GetRuntimeCacheStampMismatchReason(g, compiledCachePath: compiledPath)
-                            ?? (driverBackend.Vendor == GpuVendor.Nvidia && ProtonRunner.IsNvidiaCacheTruncated(g) ? "cache truncated" : null);
+                            ?? (driverBackend.Vendor == GpuVendor.Nvidia && ProtonRunner.IsNvidiaCacheTruncated(g, compiledCachePath: compiledPath) ? "cache truncated" : null);
 
                         state = staleReason != null ? CacheState.Outdated : CacheState.Cached;
 
@@ -313,7 +313,7 @@ public class GameManager
                     {
                         staleReason = RecorderManager.GetWarmedStampMismatchReason(g.Id, currentDriverVersion, currentProton)
                                    ?? ProtonRunner.GetRuntimeCacheStampMismatchReason(g, compiledCachePath: compiledPath)
-                                   ?? (driverBackend.Vendor == GpuVendor.Nvidia && ProtonRunner.IsNvidiaCacheTruncated(g) ? "cache truncated" : null);
+                                   ?? (driverBackend.Vendor == GpuVendor.Nvidia && ProtonRunner.IsNvidiaCacheTruncated(g, compiledCachePath: compiledPath) ? "cache truncated" : null);
                         state = staleReason != null ? CacheState.Outdated : CacheState.Cached;
                         compiledCount = g.TotalShadersEstimated;
                         compiledAt = DateTime.UtcNow;
