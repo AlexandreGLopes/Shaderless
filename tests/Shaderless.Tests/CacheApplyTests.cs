@@ -252,6 +252,35 @@ public class CacheApplyTests
         Assert.AreEqual(2, Backups());
     }
 
+    /// <summary>Folders Shaderless didn't make (a copy kept by hand, notes) survive recovery and trimming; a manifest-less
+    /// folder with Shaderless's own name is still an interrupted backup and goes.</summary>
+    [TestMethod]
+    public void Backups_FoldersShaderlessDidntMake_AreNeverTouched()
+    {
+        Arrange();
+        string root = CompiledCache.BackupRoot(AppId);
+        string manual = Path.Combine(root, "phase0-2026-12-27-compiled"), notes = Path.Combine(root, "notes");
+        string interrupted = Path.Combine(root, "20260101-000000-0000000");
+        foreach (var dir in new[] { manual, notes, interrupted }) Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(manual, "kept.bin"), "data");
+        File.WriteAllText(Path.Combine(notes, "manifest.json"), "{ not ours");
+
+        Assert.IsNull(CompiledCache.Recover(_game, Options()));
+        Assert.IsTrue(File.Exists(Path.Combine(manual, "kept.bin")));
+        Assert.IsTrue(File.Exists(Path.Combine(notes, "manifest.json")));
+        Assert.IsFalse(Directory.Exists(interrupted), "an interrupted backup of Shaderless's own is still cleaned");
+
+        CompiledCache.Add(_game, Options());
+        for (int i = 100; i < 103; i++)
+        {
+            WriteDb(Path.Combine(Compiled, Gpu), i);
+            Assert.AreEqual(CacheApplyStatus.Done, CompiledCache.Add(_game, Options()).Status);
+        }
+        Assert.IsTrue(File.Exists(Path.Combine(manual, "kept.bin")));
+        Assert.IsTrue(Directory.Exists(notes));
+        Assert.AreEqual(4, Backups(), "two of Shaderless's backups plus the two other folders");
+    }
+
     [TestMethod]
     public void Add_AboveTheThreshold_AsksFirst()
     {

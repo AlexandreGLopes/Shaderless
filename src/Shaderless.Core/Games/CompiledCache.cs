@@ -241,9 +241,17 @@ public static class CompiledCache
         ? Path.Combine("files", f.Path)
         : Path.Combine("files", "_elsewhere", Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(f.Root)))[..16], f.Path);
 
+    /// <summary>The backups Shaderless made (named <see cref="BackupNameFormat"/>), newest first. Any other folder there was put
+    /// by someone else: it is never recovered, trimmed or deleted.</summary>
     static IEnumerable<string> Backups(string appId) => Directory.Exists(BackupRoot(appId))
-        ? Directory.GetDirectories(BackupRoot(appId)).OrderDescending(StringComparer.Ordinal)
+        ? Directory.GetDirectories(BackupRoot(appId)).Where(d => IsBackupName(Path.GetFileName(d))).OrderDescending(StringComparer.Ordinal)
         : [];
+
+    const string BackupNameFormat = "yyyyMMdd-HHmmss-fffffff";
+
+    static string NewBackupName() => DateTime.UtcNow.ToString(BackupNameFormat, System.Globalization.CultureInfo.InvariantCulture);
+
+    static bool IsBackupName(string name) => System.Text.RegularExpressions.Regex.IsMatch(name, @"^\d{8}-\d{6}-\d{7}$");
 
     static (string Dir, Manifest Manifest)? LatestApplied(string appId)
     {
@@ -388,7 +396,7 @@ public static class CompiledCache
         if (BlockReason(game, o) is { } blocked) return Refused(blocked);
 
         string source = o.From ?? PathFor(game.RawId), cache = GameCachePath(game);
-        string backup = Path.Combine(BackupRoot(game.RawId), DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fffffff"));
+        string backup = Path.Combine(BackupRoot(game.RawId), NewBackupName());
         Manifest? manifest = null;
         try
         {
@@ -544,7 +552,7 @@ public static class CompiledCache
         Action<string>? checkpoint = null)
     {
         freeSpace ??= p => new DriveInfo(p).AvailableFreeSpace;
-        string backup = Path.Combine(BackupRoot(key), DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fffffff"));
+        string backup = Path.Combine(BackupRoot(key), NewBackupName());
         try
         {
             var existing = paths.Where(File.Exists).Distinct(StringComparer.Ordinal).ToList();
