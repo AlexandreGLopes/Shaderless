@@ -31,6 +31,12 @@ O `main` do fork recebeu mais 7 commits, feitos e testados no notebook com NVIDI
 1. **`run-gui.sh` compila o app e a CLI juntos**, em Release. Antes, quem rodava só a GUI a partir do código não tinha a CLI, e o Offline Record falhava com `shaderless-cli wasn't found`.
 2. **Cache separado na NVIDIA** (seção 6.8 da spec), com o mesmo contrato da Mesa: compilar em `compiled/<appid>/`, comparar, `Add to Game`, `Replace` e `Undo`. Em todo fluxo NVIDIA, um reset do cache move os arquivos para backup em vez de apagar.
 3. **Elden Ring (1245620)** no catálogo do Offline Record.
+4. **Offline Record em jogos com EAC não testados** (seção 5.10 da spec; commits `f99f67d` com a spec, `8f7eb3c` com o código e `7a865b9` com a correção). Fica atrás da opção `Allow Offline Record on untested EasyAntiCheat games`, desligada por padrão.
+   - O executável vem do campo `executable` do `EasyAntiCheat/settings.json`, e o iniciador, do comando da Steam.
+   - Backup de `AppData`, `Documents` e `Saved Games`, com limite de 2 GiB.
+   - A limpeza usa o que ficou gravado na sessão, então funciona mesmo com a opção desligada no meio.
+   - O catálogo continua sendo a lista dos testados.
+   - **Bug achado na revisão:** em Debian e Ubuntu, `~/.steam/steam` é um link para `~/.steam/debian-installation`. O scan e a Steam usavam caminhos diferentes, e o iniciador nunca era encontrado. Corrigido no `7a865b9`, com teste.
 
 **Medido no notebook**
 - **Problema encontrado:** na NVIDIA, a primeira compilação de um jogo apaga o cache montado pelo jogo, sem backup. No Nightreign, 311,8 MB viraram 42,78 MB (imagem 08). O código é da v0.3.0: sem `shaderless_runtime.stamp`, o runtime conta como mudado.
@@ -38,9 +44,9 @@ O `main` do fork recebeu mais 7 commits, feitos e testados no notebook com NVIDI
 - **Teste manual no app (Nightreign):** `Recorded Only` deixou o cache do jogo idêntico por hash. A comparação deu `1 new, 5,007 already, 28 only in the game's`. `Add to Game` criou a `part1`, que o processo do jogo recebeu e abriu. `Undo` com o jogo aberto foi recusado, e depois de fechar devolveu hashes idênticos.
 - **Elden Ring:** sessão offline sem processo do EAC, 2.754 pipelines em cerca de 1 min, pasta limpa segundos depois. Compilado: 232 novos e 2.660 já no cache do jogo (imagem 09).
 
-**Testes automáticos:** 305 passam e 2 falham (as mesmas duas).
+**Testes automáticos:** 335 passam e 2 falham (as mesmas duas).
 
-**Não testado ainda:** LOTF na NVIDIA com volume grande; Proton sem o hook; Flatpak, Heroic e Lutris na NVIDIA (só ganharam o backup).
+**Não testado ainda:** Offline Record num jogo com EAC fora do catálogo (nenhum instalado no notebook); LOTF na NVIDIA com volume grande; Proton sem o hook; Flatpak, Heroic e Lutris na NVIDIA (só ganharam o backup).
 
 ## Situação em 26/12/2026 (desktop)
 
@@ -69,6 +75,7 @@ A especificação completa, com as decisões, está em `docs/offline-eac-session
    - Não levar o commit `7f10253`, que aponta os endereços para o fork.
    - PR 4 (NVIDIA): commits `2704197` e `643fd99`. Depende da PR 3, exceto o `2704197`, que pode ir sozinho.
    - O `575907c` (`run-gui.sh` com a CLI) só importa junto com o Offline Record, que é o único que usa a CLI.
+   - PR 6 (Offline Record): primeiro só o catálogo. O modo para jogos não testados (`8f7eb3c` e `7a865b9`) vai numa PR à parte, só se o autor aceitar a primeira.
 
 **Ainda não verificado:** jogar online depois de uma sessão offline; tooltip do `Replace` desabilitado na janela real; Podman; Intel sozinha.
 

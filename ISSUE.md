@@ -53,7 +53,7 @@ Everything is in [my fork](https://github.com/AlexandreGLopes/Shaderless). I can
 3. Mesa: find the right Steam library, compile into a separate folder, then compare / add / replace / undo
 4. NVIDIA: the same separate folder and compare / add / replace / undo, and a backup instead of a delete when a compile resets the game's cache
 5. Stop button, a confirmation for very large compiles, tooltips
-6. Optional: offline recording for three EasyAntiCheat games (Lords of the Fallen, ELDEN RING, ELDEN RING NIGHTREIGN). It carries a **ban risk**, so I understand if you don't want it.
+6. Optional: offline recording for three EasyAntiCheat games (Lords of the Fallen, ELDEN RING, ELDEN RING NIGHTREIGN). It carries a **ban risk**, so I understand if you don't want it. A follow-up could allow it, behind an option that is off by default, for any game whose `EasyAntiCheat/settings.json` names its exe.
 
 ![Compiled, not applied: compare, Add to Game and Replace on NVIDIA](https://raw.githubusercontent.com/AlexandreGLopes/Shaderless/pr-material/images/09-nvidia-compiled-not-applied-and-elden-ring.png)
 

@@ -36,3 +36,15 @@ Each PR states the machine it was tested on (table in `ISSUE.md`).
 - Three games: Lords of the Fallen (1501750), ELDEN RING (1245620), ELDEN RING NIGHTREIGN (2622380). Explicit confirmation every time, ban risk stated, nothing left in the game folder when EasyAntiCheat runs.
 - Tested on: AMD desktop (Lords of the Fallen, 9 min, 17,433 pipelines; NIGHTREIGN, 5 min) and NVIDIA laptop (NIGHTREIGN, 6,889 pipelines; ELDEN RING, 2,754 pipelines). No EasyAntiCheat process was running during the sessions that were watched (Lords of the Fallen, ELDEN RING), where the game ran its own exe. After every session, the folder held no Shaderless file a few seconds after closing.
 - Images: `02-offline-record-available.png`, `04-offline-record-dialog.png`, `05-offline-session-banner-sample-data.png` (sample data, say so), `09-nvidia-compiled-not-applied-and-elden-ring.png` (ELDEN RING with Offline Record)
+
+## PR 7 (optional, after PR 6): Offline Record for untested EasyAntiCheat games
+- Commits `8f7eb3c` and `7a865b9` in the fork. Send only if PR 6 is accepted.
+- **Off by default:** `Allow Offline Record on untested EasyAntiCheat games` in Settings (`settings --offline-untested on|off`). The catalog stays the list of tested games, and the button says `Offline Record (untested)`.
+- **No per-game data needed:**
+  - the real exe comes from the `executable` field of `EasyAntiCheat/settings.json` (exactly one, inside the install, an existing `.exe`, links not followed). For the three catalog games it points to the same exe as the catalog;
+  - the launcher is the single `.exe` of Steam's command that is inside the install and isn't the exe.
+- **Saves:** `AppData`, `Documents` and `Saved Games` from the prefix are backed up first, without caches, without following links, with a 2 GiB limit (over it, the session is refused).
+- **Safety:** the resolved entry goes into the session journal and `entry.json`, so cleanup and recovery work even if the option is turned off, the game updates or `settings.json` changes mid-session. The wrapper acts only on numeric AppIds that have a state folder. A game that won't start without EasyAntiCheat just fails closed, and the folder is restored.
+- **Stronger confirmation:** ban risk if the game connects, a suggestion to put Steam in offline mode, the game may not start, and the backup size.
+- **Found in review:** on Debian and Ubuntu, `~/.steam/steam` is a link to `~/.steam/debian-installation`. The scan used one path and Steam's command the other, so the launcher was never found. Paths are now compared with links resolved, with tests.
+- **Tested:** unit tests only (resolver, launcher, saves, cleanup with the option turned off, the real wrapper with a fake CLI). Not yet tried with a real game outside the catalog.
