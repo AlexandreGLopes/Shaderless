@@ -17,7 +17,7 @@ Each PR states the machine it was tested on (table in `ISSUE.md`).
 - Image: `03-cache-buttons-sample-data.png` (sample data, say so)
 
 ## PR 4: NVIDIA cache for native Steam games (on top of PR 3)
-- Commits `53fc842` (backup instead of delete) and `ef5e637` (separate folder, NVDC format) in the fork. The first can go alone if PR 3 isn't accepted: it only changes `PrepareDriverCachesForWarmer`.
+- Commits `2704197` (backup instead of delete) and `643fd99` (separate folder, NVDC format) in the fork. The first can go alone if PR 3 isn't accepted: it only changes `PrepareDriverCachesForWarmer`.
 - **Problem:** the first compile of a game deletes the GLCache and vkd3d files the game built, without a backup (no runtime stamp yet counts as a runtime change). NIGHTREIGN: 311.8 MB to 42.78 MB.
 - **Change:** compile into `compiled/<appid>/nvidiav1/GLCache`, with the game's GLCache read only as the dictionary donor. Compare keys per leaf folder. Add to Game writes new `shaderless_partN` files (the compiled `_NVDICT_` record first, records copied without recompressing, each part under the size limit) and never touches existing files; it refuses a different header and needs the Proton hook. Replace swaps the compiled pairs and keeps `steam_shader_cache`. Backups, Undo and recovery as in PR 3.
 - **Measured on the laptop (RTX 4050 Laptop, 595.112.07, GE-Proton10-34), NIGHTREIGN:**

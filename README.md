@@ -67,8 +67,8 @@ A especificação completa, com as decisões, está em `docs/offline-eac-session
 3. Conforme a resposta, criar um branch por PR a partir do `main` do autor (remoto `upstream`), só com aquela parte.
    - PR 1: o commit `5a5b44a` também tem a porcentagem e o terminal silencioso; levar só a parte da janela.
    - Não levar o commit `7f10253`, que aponta os endereços para o fork.
-   - PR 4 (NVIDIA): commits `53fc842` e `ef5e637`. Depende da PR 3, exceto o `53fc842`, que pode ir sozinho.
-   - O `38122b8` (`run-gui.sh` com a CLI) só importa junto com o Offline Record, que é o único que usa a CLI.
+   - PR 4 (NVIDIA): commits `2704197` e `643fd99`. Depende da PR 3, exceto o `2704197`, que pode ir sozinho.
+   - O `575907c` (`run-gui.sh` com a CLI) só importa junto com o Offline Record, que é o único que usa a CLI.
 
 **Ainda não verificado:** jogar online depois de uma sessão offline; tooltip do `Replace` desabilitado na janela real; Podman; Intel sozinha.
 
