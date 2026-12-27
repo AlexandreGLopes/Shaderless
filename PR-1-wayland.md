@@ -16,9 +16,9 @@ On GNOME Wayland with an AMD GPU (WebKitGTK 2.52), minimizing and restoring the 
 
 ## Testing
 
-- Same steps on the real app: it froze with `x11`, and didn't with native Wayland.
+- AMD desktop (RADV GFX1200, Mesa 25.2.8, Zorin OS, GNOME Wayland, WebKitGTK 2.52), same steps on the real app: it froze with `x11`, and didn't with native Wayland.
+- NVIDIA hybrid laptop (Intel UHD + RTX 4050 Laptop, driver 595.112.07, Zorin OS 18.2, GNOME 46 Wayland, WebKitGTK 2.52.6): the app logs `Window backend: x11 (NVIDIA GPU)` and keeps the current behavior. The window opened and worked through several compiles; I didn't try the minimize steps there.
 - Unit tests for the choice, the NVIDIA detection and the child environment.
-- **Not tested on NVIDIA**, where the backend doesn't change.
 - I don't know what exactly triggers this in WebKitGTK. NVIDIA and X11 sessions may still freeze.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

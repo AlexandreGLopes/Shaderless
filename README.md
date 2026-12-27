@@ -9,7 +9,40 @@ Material de apoio: contexto do que foi feito, rascunhos da issue e das PRs, e im
 | `PR-OUTLINES.md` | Resumo das próximas PRs |
 | `images/` | Capturas. As que têm `sample-data` no nome usam números de exemplo |
 
-## Situação em 26/12/2026
+## Máquinas de teste
+
+| | Desktop | Notebook |
+|---|---|---|
+| Modelo | [preencher] | Acer Nitro ANV15-51 |
+| CPU | [preencher] | Intel Core i7-13620H (16 threads) |
+| RAM | [preencher] | 32 GB |
+| GPU | AMD, RADV GFX1200 [preencher o nome da placa] | NVIDIA GeForce RTX 4050 Laptop + Intel UHD (híbrido, PRIME offload) |
+| Driver | Mesa 25.2.8 (RADV) | NVIDIA 595.112.07; Intel com Mesa 25.2.8 |
+| Sistema | Zorin OS, GNOME Wayland | Zorin OS 18.2, GNOME 46 Wayland, kernel 7.0.0 |
+| WebKitGTK | 2.52 | 2.52.6 |
+| Steam / Proton | Steam nativa | Steam nativa, GE-Proton10-34 |
+| `Window backend` | `wayland,x11` | `x11 (NVIDIA GPU)` |
+
+## Situação em 27/12/2026 (notebook)
+
+O `main` do fork recebeu mais 7 commits, feitos e testados no notebook com NVIDIA (código, spec e registros de teste).
+
+**Feito**
+1. **`run-gui.sh` compila o app e a CLI juntos**, em Release. Antes, quem rodava só a GUI a partir do código não tinha a CLI, e o Offline Record falhava com `shaderless-cli wasn't found`.
+2. **Cache separado na NVIDIA** (seção 6.8 da spec), com o mesmo contrato da Mesa: compilar em `compiled/<appid>/`, comparar, `Add to Game`, `Replace` e `Undo`. Em todo fluxo NVIDIA, um reset do cache move os arquivos para backup em vez de apagar.
+3. **Elden Ring (1245620)** no catálogo do Offline Record.
+
+**Medido no notebook**
+- **Problema encontrado:** na NVIDIA, a primeira compilação de um jogo apaga o cache montado pelo jogo, sem backup. No Nightreign, 311,8 MB viraram 42,78 MB (imagem 08). O código é da v0.3.0: sem `shaderless_runtime.stamp`, o runtime conta como mudado.
+- **Fase 0:** as chaves compiladas coincidem com as do jogo (5.007 de 5.008) e o cabeçalho é igual. O driver lê uma `shaderless_partN` com dicionário zstd diferente: com só o compilado como `part1`, o jogo gravou 28 entradas em vez de 5.035.
+- **Teste manual no app (Nightreign):** `Recorded Only` deixou o cache do jogo idêntico por hash. A comparação deu `1 new, 5,007 already, 28 only in the game's`. `Add to Game` criou a `part1`, que o processo do jogo recebeu e abriu. `Undo` com o jogo aberto foi recusado, e depois de fechar devolveu hashes idênticos.
+- **Elden Ring:** sessão offline sem processo do EAC, 2.754 pipelines em cerca de 1 min, pasta limpa segundos depois. Compilado: 232 novos e 2.660 já no cache do jogo (imagem 09).
+
+**Testes automáticos:** 305 passam e 2 falham (as mesmas duas).
+
+**Não testado ainda:** LOTF na NVIDIA com volume grande; Proton sem o hook; Flatpak, Heroic e Lutris na NVIDIA (só ganharam o backup).
+
+## Situação em 26/12/2026 (desktop)
 
 O `main` do fork tem tudo, com 6 commits sobre a v0.3.0-beta do autor. Testado num PC com AMD (RADV GFX1200, Mesa 25.2.8, Zorin OS, GNOME Wayland).
 
@@ -29,15 +62,15 @@ A especificação completa, com as decisões, está em `docs/offline-eac-session
 
 ## Próximos passos
 
-1. **Notebook:** `git clone https://github.com/AlexandreGLopes/Shaderless.git`, depois `./run-gui.sh`. Precisa do .NET 10 SDK, da Steam e do `libwebkit2gtk-4.1-0`. Anotar a placa, o driver, o sistema e a linha `Window backend` do terminal.
-   - Com NVIDIA: conferir se nada mudou no caminho original do cache e se a janela trava ao minimizar.
-   - Com AMD ou Intel: `Recorded Only`, ler a comparação e testar `Add to Game` e `Undo` se houver algo novo.
-2. Completar a linha `[laptop]` do `ISSUE.md` e abrir a issue no projeto original.
+1. **Notebook:** concluído em 27/12/2026 (ver acima). Faltam o LOTF com volume grande e o teste de minimizar a janela durante uma compilação na NVIDIA.
+2. Completar os campos `[desktop: …]` do `ISSUE.md` e a tabela de máquinas acima, e depois abrir a issue no projeto original.
 3. Conforme a resposta, criar um branch por PR a partir do `main` do autor (remoto `upstream`), só com aquela parte.
    - PR 1: o commit `5a5b44a` também tem a porcentagem e o terminal silencioso; levar só a parte da janela.
    - Não levar o commit `7f10253`, que aponta os endereços para o fork.
+   - PR 4 (NVIDIA): commits `53fc842` e `ef5e637`. Depende da PR 3, exceto o `53fc842`, que pode ir sozinho.
+   - O `38122b8` (`run-gui.sh` com a CLI) só importa junto com o Offline Record, que é o único que usa a CLI.
 
-**Ainda não verificado:** jogar online depois de uma sessão offline; tooltip do `Replace` desabilitado na janela real; Podman; NVIDIA e Intel.
+**Ainda não verificado:** jogar online depois de uma sessão offline; tooltip do `Replace` desabilitado na janela real; Podman; Intel sozinha.
 
 **Gravações:** os arquivos `~/.local/share/shaderless/games/<appid>/recording.db` devem servir em outro computador com a mesma versão do jogo. O cache compilado não serve. Não publicar gravações, saves nem a Oodle.
 

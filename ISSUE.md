@@ -1,11 +1,22 @@
-<!-- Draft for cyberps96/Shaderless. Post it before any PR. Fill in the [laptop] line first. -->
-# Title: AMD test report (RADV, Steam) + changes I'd like to contribute
+<!-- Draft for cyberps96/Shaderless. Post it before any PR. Fill in the [desktop] details first. -->
+# Title: AMD and NVIDIA test report (Steam) + changes I'd like to contribute
 
-Hi! Thanks for Shaderless. You asked for AMD testers, so here are my results, plus some changes I made along the way.
+Hi! Thanks for Shaderless. You asked for AMD testers, so here are my results from an AMD desktop and an NVIDIA laptop, plus some changes I made along the way.
 
-## AMD results
+## Test machines
 
-RADV GFX1200, Mesa 25.2.8, Steam (native) on Zorin OS, GNOME on Wayland.
+| | Desktop | Laptop |
+|---|---|---|
+| Model | [desktop: model] | Acer Nitro ANV15-51 |
+| CPU | [desktop: CPU] | Intel Core i7-13620H (16 threads) |
+| RAM | [desktop: RAM] | 32 GB |
+| GPU | AMD, RADV GFX1200 [desktop: card name] | NVIDIA GeForce RTX 4050 Laptop (hybrid with Intel UHD, PRIME offload) |
+| Driver | Mesa 25.2.8 (RADV) | NVIDIA 595.112.07 (Intel: Mesa 25.2.8) |
+| OS | Zorin OS, GNOME on Wayland | Zorin OS 18.2, GNOME 46 on Wayland, kernel 7.0.0 |
+| WebKitGTK | 2.52 | 2.52.6 |
+| Steam / Proton | native Steam | native Steam, GE-Proton10-34 |
+
+## AMD results (desktop)
 
 | Game | Compiled with Recorded Only | Already in the game's Steam cache |
 |---|---|---|
@@ -14,15 +25,24 @@ RADV GFX1200, Mesa 25.2.8, Steam (native) on Zorin OS, GNOME on Wayland.
 
 Compiling works, but it gave these two games nothing new: Steam's cache already had every shader. I haven't measured stutter.
 
-[laptop: GPU, driver, distro and results]
+## NVIDIA results (laptop)
+
+ELDEN RING NIGHTREIGN, 6,889 recorded pipelines, Recorded Only:
+- The compiled NVIDIA cache keys match the game's: after deleting the cache and playing 5 minutes normally, 5,007 of the 5,008 compiled entries showed up in the cache the game wrote by itself. The 32-byte header was identical.
+- A compiled file placed as an extra `shaderless_partN` (via your Proton hook) is read by the driver even when its zstd dictionary differs from the game's file: in the same 5 minutes the game then wrote only 28 new entries instead of 5,035.
+
+ELDEN RING (1245620): offline recording works the same way as NIGHTREIGN (2,754 pipelines in a first short session). Compiled: 232 new shaders, 2,660 already in the game's cache.
 
 ## Problems I found in v0.3.0-beta
 
 1. **The window can stop updating on GNOME Wayland (AMD).** Minimize and restore it during a compile: the app keeps working, but the window stays on its last frame. It happened with `GDK_BACKEND=x11` and not with native Wayland, same steps.
 2. **NIGHTREIGN fails with "Unsupported game archive".** Its file names differ in case from the expected ones, and its archives need the native Oodle library, which was only loaded on Windows.
 3. **On AMD, the compiled cache can go to the wrong Steam library.** My games are on a second drive, and the cache was written under `~/.local/share/Steam`, where the game doesn't read it.
+4. **On NVIDIA, the first compile of a game deletes the cache the game built, with no backup.** With no `shaderless_runtime.stamp` yet, `PrepareDriverCachesForWarmer` treats the runtime as changed and deletes the GLCache `.bin`/`.toc` files and the vkd3d cache. On NIGHTREIGN the card went from 311.8 MB to 42.78 MB, and everything the game had compiled outside the recording was lost.
 
 ![NIGHTREIGN failing in v0.3.0-beta](https://raw.githubusercontent.com/AlexandreGLopes/Shaderless/pr-material/images/01-before-nightreign-fails.png)
+
+![NVIDIA: the game's cache before and after the first compile](https://raw.githubusercontent.com/AlexandreGLopes/Shaderless/pr-material/images/08-nvidia-direct-compile-shrank-game-cache.png)
 
 ## What I changed
 
@@ -31,7 +51,10 @@ Everything is in [my fork](https://github.com/AlexandreGLopes/Shaderless). I can
 1. Window fix: native Wayland when there is no NVIDIA GPU
 2. FromSoftware file names and Oodle on Linux
 3. Mesa: find the right Steam library, compile into a separate folder, then compare / add / replace / undo
-4. Stop button, a confirmation for very large compiles, tooltips
-5. Optional: offline recording for two EasyAntiCheat games. It carries a **ban risk**, so I understand if you don't want it.
+4. NVIDIA: the same separate folder and compare / add / replace / undo, and a backup instead of a delete when a compile resets the game's cache
+5. Stop button, a confirmation for very large compiles, tooltips
+6. Optional: offline recording for three EasyAntiCheat games (Lords of the Fallen, ELDEN RING, ELDEN RING NIGHTREIGN). It carries a **ban risk**, so I understand if you don't want it.
+
+![Compiled, not applied: compare, Add to Game and Replace on NVIDIA](https://raw.githubusercontent.com/AlexandreGLopes/Shaderless/pr-material/images/09-nvidia-compiled-not-applied-and-elden-ring.png)
 
 Which of these would you accept?
