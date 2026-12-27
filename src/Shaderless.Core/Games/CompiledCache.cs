@@ -51,7 +51,19 @@ public static class CompiledCache
 
     public static string Root => Path.Combine(AppPaths.DataDir, "compiled");
     public static string PathFor(string appId) => Path.Combine(Root, RequireAppId(appId));
-    public static string BackupRoot(string appId) => Path.Combine(AppPaths.DataDir, "cache-backups", RequireAppId(appId));
+    public static string BackupRoot(string key) => Path.Combine(AppPaths.DataDir, "cache-backups", RequireKey(key));
+
+    /// <summary>Folder name under cache-backups: the AppId of a native Steam game, otherwise a name built from the game's id.</summary>
+    public static string BackupKey(GameInfo game)
+    {
+        if (game.Source == GameSource.Steam && !game.IsFlatpak && OfflineSessionStore.IsValidAppId(game.RawId)) return game.RawId;
+        var chars = game.Id.Select(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' ? c : '_').ToArray();
+        return $"{game.Source.ToString().ToLowerInvariant()}-{new string(chars).Trim('.')}";
+    }
+
+    static string RequireKey(string key) =>
+        !string.IsNullOrEmpty(key) && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_') && key.Trim('.').Length > 0
+            ? key : throw new ArgumentException($"'{key}' can't be a backup folder name");
     public static string GameCachePath(GameInfo game) => ProtonRunner.GetSteamShaderCachePath(game.Id, game.InstallPath, game.PrefixPath);
 
     static string RequireAppId(string appId) =>
@@ -217,8 +229,9 @@ public static class CompiledCache
 
     // ---- transactions ----
 
-    /// <param name="Path">Relative to the game's cache folder.</param>
-    sealed record BackupFile(string Path, bool Existed, string? Before, string? After);
+    /// <param name="Path">Relative to the game's cache folder, or to <paramref name="Root"/> when that is set (a file elsewhere,
+    /// such as the vkd3d-proton.cache in the game's folder).</param>
+    sealed record BackupFile(string Path, bool Existed, string? Before, string? After, string? Root = null);
 
     sealed record Manifest(int Version, string Kind, string State, string GameCache, List<BackupFile> Files);
 
@@ -231,7 +244,8 @@ public static class CompiledCache
         {
             var m = JsonSerializer.Deserialize<Manifest>(File.ReadAllText(Path.Combine(dir, ManifestName)), Json);
             return m is { Version: 1, GameCache: not null, Files: not null } &&
-                m.Files.All(f => f.Path != null && !System.IO.Path.IsPathRooted(f.Path) && !f.Path.Split('/').Contains("..")) ? m : null;
+                m.Files.All(f => f.Path != null && !System.IO.Path.IsPathRooted(f.Path) && !f.Path.Split('/').Contains("..") &&
+                                 (f.Root == null || System.IO.Path.IsPathRooted(f.Root))) ? m : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return null; }
     }
@@ -247,6 +261,14 @@ public static class CompiledCache
         File.Move(tmp, path, overwrite: true);
         OfflineSessionStore.SyncDirectory(dir);
     }
+
+    /// <summary>Where the file lives (or lived) in the game's folders.</summary>
+    static string Abs(Manifest m, BackupFile f) => Path.Combine(f.Root ?? m.GameCache, f.Path);
+
+    /// <summary>Where the file is kept, relative to the backup folder.</summary>
+    static string Stored(BackupFile f) => f.Root == null
+        ? Path.Combine("files", f.Path)
+        : Path.Combine("files", "_elsewhere", Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(f.Root)))[..16], f.Path);
 
     static IEnumerable<string> Backups(string appId) => Directory.Exists(BackupRoot(appId))
         ? Directory.GetDirectories(BackupRoot(appId)).OrderDescending(StringComparer.Ordinal)
@@ -279,7 +301,7 @@ public static class CompiledCache
 
     static void RemoveTemps(Manifest m)
     {
-        foreach (var dir in m.Files.Select(f => Path.GetDirectoryName(Path.Combine(m.GameCache, f.Path))!).Distinct())
+        foreach (var dir in m.Files.Select(f => Path.GetDirectoryName(Abs(m, f))!).Distinct())
             if (Directory.Exists(dir))
                 foreach (var tmp in Directory.GetFiles(dir, "foz_cache*" + TmpSuffix))
                     File.Delete(tmp);
@@ -291,12 +313,12 @@ public static class CompiledCache
         foreach (var file in files.OrderBy(f => Path.GetDirectoryName(f.Path), StringComparer.Ordinal)
                      .ThenBy(f => Path.GetFileName(f.Path) == FozDb.DataName ? 0 : 1))
         {
-            string target = Path.Combine(m.GameCache, file.Path);
+            string target = Abs(m, file);
             if (!file.Existed) File.Delete(target);
             else if (Hash(target) != file.Before)
             {
                 string tmp = Temp(target);
-                CopyDurably(Path.Combine(backup, "files", file.Path), tmp);
+                CopyDurably(Path.Combine(backup, Stored(file)), tmp);
                 File.Move(tmp, target, overwrite: true);
             }
             if (Directory.Exists(Path.GetDirectoryName(target))) OfflineSessionStore.SyncDirectory(Path.GetDirectoryName(target)!);
@@ -335,7 +357,7 @@ public static class CompiledCache
                     continue;
                 }
                 if (!Directory.Exists(m.GameCache)) return $"{m.GameCache} isn't available";
-                if ((BlockReason(game, o) ?? FilesInUse(m.Files.Select(f => Path.Combine(m.GameCache, f.Path)), o)) is { } reason)
+                if ((BlockReason(game, o) ?? FilesInUse(m.Files.Select(f => Abs(m, f)), o)) is { } reason)
                     return reason;
                 RemoveTemps(m);
                 if (m.State == Undoing)
@@ -345,10 +367,10 @@ public static class CompiledCache
                     continue;
                 }
 
-                var now = m.Files.ToDictionary(f => f.Path, f => Hash(Path.Combine(m.GameCache, f.Path)));
-                if (m.Files.All(f => now[f.Path] == f.After)) WriteManifest(dir, m with { State = Applied });
-                else if (m.Files.All(f => now[f.Path] == f.Before)) Directory.Delete(dir, recursive: true);
-                else if (m.Files.All(f => now[f.Path] == f.After || now[f.Path] == f.Before) || !Coherent(m))
+                var now = m.Files.ToDictionary(f => Abs(m, f), f => Hash(Abs(m, f)));
+                if (m.Files.All(f => now[Abs(m, f)] == f.After)) WriteManifest(dir, m with { State = Applied });
+                else if (m.Files.All(f => now[Abs(m, f)] == f.Before)) Directory.Delete(dir, recursive: true);
+                else if (m.Files.All(f => now[Abs(m, f)] == f.After || now[Abs(m, f)] == f.Before) || !Coherent(m))
                 {
                     Restore(dir, m, m.Files);
                     Directory.Delete(dir, recursive: true);
@@ -364,7 +386,7 @@ public static class CompiledCache
     {
         try
         {
-            foreach (var dir in m.Files.Select(f => Path.GetDirectoryName(Path.Combine(m.GameCache, f.Path))!).Distinct())
+            foreach (var dir in m.Files.Select(f => Path.GetDirectoryName(Abs(m, f))!).Distinct())
                 if (FozDb.Exists(dir)) FozDb.Read(dir);
             return true;
         }
@@ -506,8 +528,7 @@ public static class CompiledCache
             WriteManifest(backup, manifest with { State = Applied });
             o.Checkpoint?.Invoke("applied");
             _comparisons.Clear();
-            foreach (var old in Backups(game.RawId).Where(d => ReadManifest(d)?.State == Applied).Skip(BackupsKept).ToList())
-                Directory.Delete(old, recursive: true);
+            TrimBackups(game.RawId);
 
             return new(CacheApplyStatus.Done, kind == "add"
                 ? $"Added {added:N0} shaders to the game's cache."
@@ -533,6 +554,83 @@ public static class CompiledCache
         }
     }
 
+    static void TrimBackups(string key)
+    {
+        foreach (var old in Backups(key).Where(d => ReadManifest(d)?.State == Applied).Skip(BackupsKept).ToList())
+            Directory.Delete(old, recursive: true);
+    }
+
+    /// <summary>Before Shaderless removes files of a cache the game reads (a compile that starts from scratch): moves them to
+    /// <c>cache-backups/&lt;key&gt;/&lt;date&gt;/files</c>, with the same manifest as Add and Replace, so nothing is deleted
+    /// without a copy. Files under <paramref name="cacheRoot"/> keep their relative path; others are kept under their own folder.
+    /// Returns an error, with the files untouched, or null. Only the last two backups are kept.</summary>
+    internal static string? MoveToBackup(string key, string cacheRoot, IEnumerable<string> paths, Func<string, long>? freeSpace = null,
+        Action<string>? checkpoint = null)
+    {
+        freeSpace ??= p => new DriveInfo(p).AvailableFreeSpace;
+        string backup = Path.Combine(BackupRoot(key), DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fffffff"));
+        try
+        {
+            var existing = paths.Where(File.Exists).Distinct(StringComparer.Ordinal).ToList();
+            if (existing.Count == 0) return null;
+            long total = existing.Sum(f => new FileInfo(f).Length);
+            Directory.CreateDirectory(backup);
+            // a move across disks copies first: the worst case is the whole size once more
+            if (freeSpace(backup) < total + 64L * 1024 * 1024)
+            {
+                Directory.Delete(backup);
+                return $"Not enough free disk space ({total / 1048576:N0} MB) to keep a backup of the game's shader cache in " +
+                       $"{BackupRoot(key)}; nothing was removed. Free some space or delete older backups there";
+            }
+
+            string root = Path.TrimEndingDirectorySeparator(cacheRoot);
+            var entries = existing.Select(f =>
+                f.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+                    ? new BackupFile(Path.GetRelativePath(root, f), true, Hash(f), null)
+                    : new BackupFile(Path.GetFileName(f), true, Hash(f), null, Path.GetDirectoryName(f))).ToList();
+            var manifest = new Manifest(1, "reset", Preparing, root, entries);
+            WriteManifest(backup, manifest);
+            checkpoint?.Invoke("manifest");
+            // from here on files leave their folder: an interruption is finished or undone by Recover
+            manifest = manifest with { State = Applying };
+            WriteManifest(backup, manifest);
+            checkpoint?.Invoke("journal");
+            foreach (var f in entries)
+            {
+                string from = Abs(manifest, f), to = Path.Combine(backup, Stored(f));
+                Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+                try { File.Move(from, to); }
+                catch (IOException) when (File.Exists(from))
+                {
+                    CopyDurably(from, to);
+                    if (Hash(to) != f.Before) throw new IOException($"the backup of {from} doesn't match it");
+                    File.Delete(from);
+                }
+                checkpoint?.Invoke($"moved:{Path.GetFileName(from)}");
+            }
+            foreach (var dir in entries.Select(f => Path.GetDirectoryName(Path.Combine(backup, Stored(f)))!).Distinct())
+                OfflineSessionStore.SyncDirectory(dir);
+            WriteManifest(backup, manifest with { State = Applied });
+            TrimBackups(key);
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // what was moved goes back; if that fails too, Recover finishes it
+            try
+            {
+                if (ReadManifest(backup) is { State: Applying } m)
+                {
+                    Restore(backup, m, m.Files);
+                    Directory.Delete(backup, recursive: true);
+                }
+                else if (Directory.Exists(backup) && ReadManifest(backup) is not { State: Applied }) Directory.Delete(backup, recursive: true);
+            }
+            catch (Exception again) when (again is IOException or UnauthorizedAccessException) { }
+            return $"Couldn't back up the game's shader cache before removing it ({e.Message.TrimEnd('.')}); nothing was removed";
+        }
+    }
+
     static (long, long) Stamp(string path)
     {
         var info = new FileInfo(path);
@@ -550,14 +648,14 @@ public static class CompiledCache
         if (RecoverLocked(game, o) is { } pending) return Refused($"An interrupted change couldn't be undone yet: {pending}");
         if (LatestApplied(game.RawId) is not var (dir, m)) return new(CacheApplyStatus.Nothing, "There is nothing to undo.");
         if (!Directory.Exists(m.GameCache)) return Refused($"{m.GameCache} isn't available");
-        var files = m.Files.Select(f => Path.Combine(m.GameCache, f.Path)).ToList();
+        var files = m.Files.Select(f => Abs(m, f)).ToList();
         if ((BlockReason(game, o) ?? FilesInUse(files, o)) is { } blocked) return Refused(blocked);
         try
         {
-            if (!o.Yes && m.Files.Any(f => Hash(Path.Combine(m.GameCache, f.Path)) != f.After))
+            if (!o.Yes && m.Files.Any(f => Hash(Abs(m, f)) != f.After))
                 return new(CacheApplyStatus.NeedsConfirmation,
                     "The game's cache changed since it was applied: undoing also throws away what was added after that.");
-            if (m.Files.Any(f => f.Existed && Hash(Path.Combine(dir, "files", f.Path)) != f.Before))
+            if (m.Files.Any(f => f.Existed && Hash(Path.Combine(dir, Stored(f))) != f.Before))
                 return Refused($"The backup in {dir} is damaged");
             WriteManifest(dir, m with { State = Undoing });
             o.Checkpoint?.Invoke("undoing");

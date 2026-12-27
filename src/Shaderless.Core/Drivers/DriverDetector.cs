@@ -7,10 +7,14 @@ public static class DriverDetector
     /// <summary>For code without a backend at hand: true once detection has found a Mesa driver.</summary>
     public static bool MesaDetected { get; private set; }
 
+    /// <summary>True once detection has found the proprietary NVIDIA driver.</summary>
+    public static bool NvidiaDetected { get; private set; }
+
     public static async Task<IDriverBackend> DetectActiveBackendAsync(CancellationToken cancellationToken = default)
     {
         var backend = await DetectAsync(cancellationToken);
         MesaDetected = backend is MesaBackend;
+        NvidiaDetected = backend is NvidiaBackend;
         return backend;
     }
 

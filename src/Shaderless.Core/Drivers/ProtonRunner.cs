@@ -1538,7 +1538,8 @@ public class ProtonRunner
         string shaderCodegenEnvSuffix = BuildShaderCodegenEnvStampSuffix(launcherEnv);
 
         // Prepare existing driver caches so incremental runs append to multi-part read-only caches while full runs start clean
-        PrepareDriverCachesForWarmer(
+        // NVIDIA: what a reset removes from the game's own cache is moved to cache-backups first (6.8, item 1)
+        string? prepareError = PrepareDriverCachesForWarmer(
             targetCachePath,
             vkd3dCache,
             glCache,
@@ -1550,7 +1551,13 @@ public class ProtonRunner
             hasAntiCheat ? null : game.InstallPath,
             preserveExistingCache,
             disableNvidiaPromo,
-            shaderCodegenEnvSuffix);
+            shaderCodegenEnvSuffix,
+            backupKey: compiledCachePath == null && DriverDetector.NvidiaDetected ? Shaderless.Core.Games.CompiledCache.BackupKey(game) : null);
+        if (prepareError != null)
+        {
+            onEvent(new WarmerEvent("error", Message: prepareError));
+            return false;
+        }
 
         // If PrepareDriverCachesForWarmer reset glCache (or glCache is brand-new), seed the captured _NVDICT_ so
         // libnvidia-glcore.so compresses every newly compiled shader with the matching dictionary ID.
@@ -3732,7 +3739,11 @@ public class ProtonRunner
         }
     }
 
-    internal static void PrepareDriverCachesForWarmer(
+    /// <summary>Returns an error when <paramref name="backupKey"/> is set and the files to remove couldn't be backed up
+    /// (nothing was removed then), otherwise null.</summary>
+    /// <param name="backupKey">Set for a cache the game reads (NVIDIA flows): what a reset removes is first moved to
+    /// <c>cache-backups/&lt;key&gt;/</c> (docs/offline-eac-session.md, 6.8 item 1) instead of being deleted.</param>
+    internal static string? PrepareDriverCachesForWarmer(
         string targetCachePath,
         string vkd3dCache,
         string glCache,
@@ -3744,7 +3755,8 @@ public class ProtonRunner
         string? gameInstallPath = null,
         bool preserveExistingCache = false,
         bool disableNvidiaDescriptorPromotion = false,
-        string shaderCodegenEnvSuffix = "")
+        string shaderCodegenEnvSuffix = "",
+        string? backupKey = null)
     {
         try
         {
@@ -3772,14 +3784,75 @@ public class ProtonRunner
                 stampChanged = CompareRuntimeCacheStamps(oldStamp, currentStamp) != null;
             }
 
-            File.WriteAllText(stampFile, currentStamp);
-
             // A runtime stamp change (driver / Proton / shader launch options) always starts from a clean cache. A full compile (!isIncrementalRun)
             // does too, unless the caller asks to keep what is already compiled for this same runtime (preserveExistingCache:
             // e.g. a compile planned from a new recording after a compile from the game files, whose cache still helps).
             bool resetCache = stampChanged || (!isIncrementalRun && !preserveExistingCache);
 
-            if (Directory.Exists(glCache))
+            // What a reset removes, listed first so it can be backed up before anything goes. The stamp is written only after
+            // that: if the backup fails, the next run still sees the old stamp and tries again.
+            var doomedFiles = new List<string>();
+            var vkd3dPrevious = new List<string>();
+            var cacheSubDirs = new List<string>();
+            if (resetCache)
+            {
+                if (Directory.Exists(glCache))
+                {
+                    foreach (var dir in Directory.GetFiles(glCache, "*.bin", SearchOption.AllDirectories)
+                                 .Select(Path.GetDirectoryName).Where(d => !string.IsNullOrEmpty(d)).Distinct())
+                    {
+                        foreach (var file in Directory.GetFiles(dir!))
+                        {
+                            string fn = Path.GetFileName(file);
+                            if (IsNvidiaReadOnlyCacheFileName(fn) || fn.StartsWith("steamapp_shader_cache", StringComparison.Ordinal))
+                                doomedFiles.Add(file);
+                        }
+                    }
+                }
+
+                if (Directory.Exists(vkd3dCache))
+                {
+                    doomedFiles.AddRange(Directory.GetFiles(vkd3dCache, "*.cache*"));
+                    foreach (var workCacheDir in GetGameVkd3dWorkingDirs(gameInstallPath, gameExeDir))
+                    {
+                        foreach (var name in new[] { "vkd3d-proton.cache", "vkd3d-proton.cache.write" })
+                        {
+                            string f = Path.Combine(workCacheDir, name);
+                            if (File.Exists(f)) doomedFiles.Add(f);
+                        }
+                    }
+                    string prevManifest = Path.Combine(targetCachePath, InstalledManifest);
+                    if (File.Exists(prevManifest))
+                        vkd3dPrevious.AddRange(File.ReadAllLines(prevManifest).Where(l => l.EndsWith(".cache", StringComparison.OrdinalIgnoreCase)));
+                    foreach (var prevPath in vkd3dPrevious)
+                    {
+                        if (File.Exists(prevPath)) doomedFiles.Add(prevPath);
+                        if (File.Exists(prevPath + ".write")) doomedFiles.Add(prevPath + ".write");
+                    }
+                }
+
+                if (Directory.Exists(targetCachePath))
+                {
+                    foreach (var subName in new[] { "DXVK_state_cache", "AMDv1", "mesa_shader_cache_sf", "mesa_shader_cache_db", "mesa_shader_cache" })
+                    {
+                        string subDir = Path.Combine(targetCachePath, subName);
+                        if (!Directory.Exists(subDir)) continue;
+                        cacheSubDirs.Add(subDir);
+                        if (backupKey != null)
+                            doomedFiles.AddRange(Directory.GetFiles(subDir, "*", SearchOption.AllDirectories));
+                    }
+                }
+
+                if (backupKey != null)
+                {
+                    string? backupError = Shaderless.Core.Games.CompiledCache.MoveToBackup(backupKey, targetCachePath, doomedFiles);
+                    if (backupError != null) return backupError;
+                }
+            }
+
+            File.WriteAllText(stampFile, currentStamp);
+
+            if (Directory.Exists(glCache) && !resetCache)
             {
                 var leafDirs = Directory.GetFiles(glCache, "*.bin", SearchOption.AllDirectories)
                     .Select(Path.GetDirectoryName)
@@ -3791,20 +3864,6 @@ public class ProtonRunner
                 {
                     if (dir == null) continue;
 
-                    if (resetCache)
-                    {
-                        foreach (var file in Directory.GetFiles(dir))
-                        {
-                            string fn = Path.GetFileName(file);
-                            if (IsNvidiaReadOnlyCacheFileName(fn) ||
-                                fn.StartsWith("steamapp_shader_cache", StringComparison.Ordinal))
-                            {
-                                try { File.Delete(file); } catch { }
-                            }
-                        }
-                        continue;
-                    }
-
                     // Incremental / subsequent batch run: pack any existing runtime steamapp_shader_cache*.bin buckets
                     // into deduplicated read-only parts (steamapp_merged_shader_cache + shaderless_part1..N) and leave
                     // writable buckets empty so shaderless_warm.exe has the full 1.85 GB headroom for new shaders while
@@ -3813,74 +3872,44 @@ public class ProtonRunner
                 }
             }
 
-            if (Directory.Exists(vkd3dCache))
+            if (resetCache)
             {
-                if (resetCache)
+                foreach (var file in doomedFiles)
                 {
-                    foreach (var cacheFile in Directory.GetFiles(vkd3dCache, "*.cache*"))
-                    {
-                        try { File.Delete(cacheFile); } catch { }
-                    }
-                    foreach (var workCacheDir in GetGameVkd3dWorkingDirs(gameInstallPath, gameExeDir))
-                    {
-                        try
-                        {
-                            string exeCache = Path.Combine(workCacheDir, "vkd3d-proton.cache");
-                            if (File.Exists(exeCache)) File.Delete(exeCache);
-                            string exeCacheWrite = Path.Combine(workCacheDir, "vkd3d-proton.cache.write");
-                            if (File.Exists(exeCacheWrite)) File.Delete(exeCacheWrite);
-                        }
-                        catch { }
-                    }
-                    string prevManifest = Path.Combine(targetCachePath, InstalledManifest);
-                    if (File.Exists(prevManifest))
-                    {
-                        foreach (var prevPath in File.ReadAllLines(prevManifest).Where(l => l.EndsWith(".cache", StringComparison.OrdinalIgnoreCase)))
-                        {
-                            try
-                            {
-                                if (File.Exists(prevPath)) File.Delete(prevPath);
-                                DeleteVkd3dWriteCompanionsCaseInsensitive(prevPath);
-                            }
-                            catch { }
-                        }
-                    }
+                    try { if (File.Exists(file)) File.Delete(file); } catch { }
                 }
-                else
+                foreach (var prevPath in vkd3dPrevious)
+                    DeleteVkd3dWriteCompanionsCaseInsensitive(prevPath);
+                foreach (var subDir in cacheSubDirs)
                 {
-                    foreach (var writeFile in Directory.GetFiles(vkd3dCache, "*.cache.write"))
-                    {
-                        if (new FileInfo(writeFile).Length > 48)
-                        {
-                            string finalCacheFile = writeFile.Substring(0, writeFile.Length - ".write".Length);
-                            try
-                            {
-                                MergeOrReplaceVkd3dCache(writeFile, finalCacheFile);
-                                File.Delete(writeFile);
-                            }
-                            catch { }
-                        }
-                    }
-                }
-            }
-
-            if (resetCache && Directory.Exists(targetCachePath))
-            {
-                foreach (var subName in new[] { "DXVK_state_cache", "AMDv1", "mesa_shader_cache_sf", "mesa_shader_cache_db", "mesa_shader_cache" })
-                {
-                    string subDir = Path.Combine(targetCachePath, subName);
-                    if (!Directory.Exists(subDir)) continue;
                     try
                     {
                         Directory.Delete(subDir, recursive: true);
-                        if (subName is "DXVK_state_cache" or "AMDv1")
+                        if (Path.GetFileName(subDir) is "DXVK_state_cache" or "AMDv1")
                             Directory.CreateDirectory(subDir);
                     }
                     catch { }
                 }
             }
+            else if (Directory.Exists(vkd3dCache))
+            {
+                foreach (var writeFile in Directory.GetFiles(vkd3dCache, "*.cache.write"))
+                {
+                    if (new FileInfo(writeFile).Length > 48)
+                    {
+                        string finalCacheFile = writeFile.Substring(0, writeFile.Length - ".write".Length);
+                        try
+                        {
+                            MergeOrReplaceVkd3dCache(writeFile, finalCacheFile);
+                            File.Delete(writeFile);
+                        }
+                        catch { }
+                    }
+                }
+            }
         }
         catch { }
+        return null;
     }
 
     public static void FinalizeDriverCaches(

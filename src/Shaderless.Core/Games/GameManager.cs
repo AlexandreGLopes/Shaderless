@@ -241,6 +241,13 @@ public class GameManager
                 string? compiledPath = CompiledCache.Applies(g, driverBackend is MesaBackend) ? CompiledCache.PathFor(g.RawId) : null;
                 CacheApplyInfo? apply = null;
                 long stateBytes = cacheBytes;
+                // an interrupted backup of a reset (NVIDIA, 6.8 item 1) is finished or undone here
+                if (compiledPath == null && g.Source == GameSource.Steam && OfflineSessionStore.IsValidAppId(g.RawId) &&
+                    Directory.Exists(CompiledCache.BackupRoot(g.RawId)))
+                {
+                    try { CompiledCache.Recover(g); }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { CrashLogger.LogException(e, "Cache backup recovery"); }
+                }
                 if (compiledPath != null)
                 {
                     try
