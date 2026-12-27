@@ -289,20 +289,35 @@ Num cache real do jogo e numa cópia descartável:
 
 Registrar os resultados nesta seção, com data, antes da Fase 1.
 
+**Sessão 1 (notebook, 27/12/2026).** O cache compilado (5.008 entradas) foi para `cache-backups/2622380/phase0-2026-12-27-compiled/`, e a pasta do jogo foi esvaziada. Com cerca de 5 min de jogo normal pela Steam, com EAC, o jogo gravou 5.035 entradas na mesma pasta-folha. O hook as juntou em `steamapp_merged_shader_cache`. Script: comparação de `.toc` e `_NVDICT_`.
+- **Item 1, cabeçalho:** os 32 bytes são idênticos. Mesmo driver, GPU e executável dão o mesmo cabeçalho.
+- **Item 2, chaves:** 5.007 das 5.008 chaves compiladas estão no cache do jogo, além de 28 que só o jogo tem. As chaves coincidem, e a comparação vale.
+- **Item 4, dicionário:** os IDs são diferentes (compilado `0x644bdad7`, jogo `0x04bb99e8`). Em comum, só 9 de 5.007 cargas têm o mesmo tamanho: os mesmos shaders, comprimidos com outro dicionário. Um cache que começa vazio gera um dicionário próprio. Copiar registros entre arquivos de dicionários diferentes não é seguro. O doador (6.8, item 2) não ajuda quando o cache do jogo ainda não existe.
+
+**Sessão 2 (notebook, 27/12/2026).** O cache do jogo da sessão 1 foi para `cache-backups/2622380/phase0-2026-12-27-game-session1/`. Na pasta-folha ficou só o compilado, como `shaderless_part1` (dicionário `0x644bdad7`).
+- **Item 3, leitura com o hook:** o processo do jogo recebeu `__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME=steamapp_merged_shader_cache;shaderless_part1;steam_shader_cache` e manteve `shaderless_part1.bin`/`.toc` abertos.
+- **Leitura com dicionário diferente:** em cerca de 5 min nos mesmos lugares, o jogo gravou só 28 entradas novas, contra 5.035 na sessão 1. Nenhuma delas está na `part1`, e as 28 são exatamente as que só o jogo tinha na sessão 1. O driver leu e usou a parte, mesmo com dicionário diferente do arquivo de escrita: o dicionário vale por arquivo.
+- Ao fim, o cache da sessão 1 foi devolvido, conferido por hash.
+- **Sem o hook:** não testado. O `READ_ONLY_APP_NAME` da Steam sozinha não inclui `shaderless_partN`, então, sem o hook, a parte não é lida.
+
+**Consequência para a Fase 1:**
+- `Add` grava cada `shaderless_partN` nova com o `_NVDICT_` do compilado, copiando o registro de dicionário e os registros novos sem recomprimir. Dicionário diferente do cache do jogo deixa de ser motivo de recusa; cabeçalho diferente continua sendo.
+- `Add` exige o hook instalado e atualizado no Proton do jogo (item 5).
+
 #### Fase 1: implementação
 
 1. **Nunca apagar sem cópia (todos os fluxos NVIDIA, inclusive Flatpak, Heroic e Lutris).** Quando `PrepareDriverCachesForWarmer` for apagar arquivos de um cache que o jogo lê, primeiro movê-los para `<DataDir>/cache-backups/<appid>/<data>/`, com o mesmo manifesto de 6.2, item 7. Manter os 2 últimos backups, com aviso de espaço em disco. Este item pode ir antes dos demais.
 2. **Compilar em separado.** Igual a 6.2, item 3: o warmer grava em `<DataDir>/compiled/<appid>/nvidiav1/GLCache/…`. O cache do jogo entra só como doador de dicionário, aberto somente para leitura (`GetNvidiaDictionaryDonorRoots`). As limpezas de `PrepareDriverCachesForWarmer` só atingem a pasta separada. O `vkd3d-proton.cache` também vai para a pasta separada.
 3. **Formato por driver.** Separar o que é da Mesa em `CompiledCache.cs` (pastas `mesa_shader_cache_sf`, `FozDb`) atrás de uma interface pequena, com operações de listar pastas de driver, comparar, adicionar, substituir e conferir. Uma implementação para Fossilize (Mesa) e outra para NVDC (NVIDIA). `CompiledCache.Applies(game, driver)` passa a valer para Mesa ou NVIDIA proprietária. Backup, `Undo`, `Recover`, travas e UI ficam iguais para os dois.
 4. **Comparar.** Por pasta-folha de `GLCache` (`<chave A>/<chave B>`), ler as chaves de todos os `.toc` dos dois lados, tanto os de escrita quanto os somente leitura, ignorando `_NVDICT_`. Contar: novos, em comum e só no jogo. Somente leitura. Pasta-folha que só existe de um lado: tudo nela conta como novo ou como só do jogo.
-5. **Adicionar (recomendado).** Para cada pasta-folha com chaves novas, gravar uma `shaderless_partN` nova (N = maior existente + 1) só com os registros novos, copiados sem alteração, com deslocamentos recalculados, cabeçalho do jogo e o `_NVDICT_` primeiro. Cada `.bin` fica abaixo do limite de parte. Nunca altera os arquivos que já existem.
-   - Recusar se o cabeçalho ou o ID de dicionário do compilado diferir do cache do jogo (Fase 0, itens 1 e 4). A mensagem sugere `Replace`.
-   - Se a Fase 0 mostrar que partes novas só são lidas com o hook: com o hook ausente ou desatualizado nesse Proton, reinstalá-lo antes (`EnsureProtonLocalShaderCacheSetting`, o mesmo caminho de hoje) ou recusar, explicando o motivo.
+5. **Adicionar (recomendado).** Para cada pasta-folha com chaves novas, gravar uma `shaderless_partN` nova (N = maior existente + 1) só com os registros novos, copiados sem alteração, com deslocamentos recalculados, cabeçalho do jogo e, primeiro, o registro `_NVDICT_` do compilado (o dicionário vale por arquivo, sessão 2). Cada `.bin` fica abaixo do limite de parte. Nunca altera os arquivos que já existem.
+   - Recusar se o cabeçalho do compilado diferir do cache do jogo (Fase 0, item 1). A mensagem sugere `Replace`. Dicionário diferente não é motivo de recusa (sessão 2).
+   - Partes novas só são lidas com o hook (sessão 2). Com o hook ausente ou desatualizado no Proton do jogo, reinstalá-lo antes (`EnsureProtonLocalShaderCacheSetting`, o mesmo caminho de hoje) ou recusar, explicando o motivo.
 6. **Substituir.** Nas pastas-folha compiladas, trocar todos os pares `.bin`/`.toc` do jogo, exceto `steam_shader_cache` (da Steam), pelos compilados. As outras pastas-folha ficam como estão. Pedir confirmação informando quantas chaves o jogo perderia.
 7. **Desfazer, segurança da escrita e volume.** Os mesmos de 6.2, itens 7, 8 e 11, trocando "dados antes do índice" por "`.bin` antes do `.toc`". Recusar também com `steamapp_shader_cache*` aberto por algum processo e com o hook do Proton rodando.
 8. **UI e CLI.** As mesmas de 6.2, itens 9 e 10, sem distinguir o driver. Em jogo deste escopo, o selo nunca diz `Cache Installed`. O resumo do cartão e o tamanho em disco contam a pasta separada e o cache do jogo em linhas diferentes, para que uma compilação não pareça ter diminuído o cache.
 9. **Compilações antigas.** Um cache do jogo com `shaderless_runtime.stamp` foi gravado por compilação direta (como o do Nightreign neste notebook) e é tratado como cache do jogo normal. Não migrar nada.
-10. **Testes** em pastas temporárias, com pares NVDC sintéticos (cabeçalho, `_NVDICT_`, registros com carga qualquer): contagens, `Add` idempotente, `Add` que não altera arquivos existentes, limite de parte respeitado, recusa por cabeçalho ou dicionário diferente, `Replace` preservando `steam_shader_cache`, interrupção entre `.bin` e `.toc`, item 1 movendo para backup em vez de apagar, Mesa sem regressão.
+10. **Testes** em pastas temporárias, com pares NVDC sintéticos (cabeçalho, `_NVDICT_`, registros com carga qualquer): contagens, `Add` idempotente, `Add` que não altera arquivos existentes, limite de parte respeitado, recusa por cabeçalho diferente, `Add` aceito com dicionário diferente e parte nova começando pelo `_NVDICT_` do compilado, `Replace` preservando `steam_shader_cache`, interrupção entre `.bin` e `.toc`, item 1 movendo para backup em vez de apagar, Mesa sem regressão.
 
 #### Fora do escopo
 
@@ -357,6 +372,6 @@ Só abrir online depois de 1 a 4 passarem.
    - Abertura normal pelo mesmo wrapper, sem pedido: abriu com o EAC e com a pasta intacta.
    - Nightreign, 26/12/2026: concluído. 5 min de jogo; a limpeza terminou cerca de 3 s depois de o jogo fechar.
 5. Fase 4.
-   - 6.8 (cache separado na NVIDIA): especificada em 27/12/2026. Começar pela Fase 0, com o usuário no notebook. O item 1 da Fase 1 pode ir num commit próprio antes do resto.
+   - 6.8 (cache separado na NVIDIA): especificada em 27/12/2026. Fase 0 concluída no mesmo dia (sessões 1 e 2); falta só o teste sem o hook, que não bloqueia. Fase 1 pronta para implementar; o item 1 pode ir num commit próprio antes do resto.
 
 Uma fase por commit, sem `Co-Authored-By` e sem aspas duplas na mensagem. Manter mínimas as mudanças em `upstream/`. Parar e devolver a dúvida se algum fato da seção 2 não se confirmar ou se for preciso instalar arquivos na pasta do jogo por outro caminho que não o wrapper.
