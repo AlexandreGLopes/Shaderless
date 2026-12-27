@@ -9,7 +9,7 @@ Base: `v0.3.0-beta` (`fe4c35f`). Alvos: Lords of the Fallen (1501750) e Elden Ri
 
 **Regra central:** nenhum arquivo do Shaderless pode estar na pasta do jogo quando ele é aberto com o EAC. O recurso não esconde nada do anti-cheat, não altera arquivos do EAC e não roda junto com ele.
 
-Fora do escopo: Flatpak, Heroic, Lutris, BattlEye e outros anti-cheats, jogos fora do catálogo, edição automática do `localconfig.vdf`.
+Fora do escopo: Flatpak, Heroic, Lutris, BattlEye e outros anti-cheats, jogos fora do catálogo (para jogos com EasyAntiCheat, ver 5.10), edição automática do `localconfig.vdf`.
 
 ## 2. Fatos verificados
 
@@ -191,6 +191,49 @@ A parte 1 (catálogo, estado, limpeza, bloqueios e CLI `offline-status`/`offline
 - *Diário corrompido:* localiza a instalação pelo scan da Steam e o catálogo, remove apenas os nomes fixos `shaderless.*` e `shaderless_creates.csv`, temporários no formato `<nome>.<32 hex>.tmp` e as DLLs em que `IsOurProxy` for verdadeiro. A gravação é importada ou guardada como em 5.7. O diário corrompido é movido para `offline-session/`, não apagado.
 
 **Aviso na UI.** Sessão pendente que não pôde ser limpa mostra uma faixa fixa no app, com o motivo, o comando a usar e o texto: não abra o jogo nem remova o script das opções da Steam até resolver.
+
+### 5.10 Jogos com EAC fora do catálogo (não testados)
+
+Decidido com o usuário em 27/12/2026. Substitui, para jogos com EasyAntiCheat, o "jogos fora do catálogo" da seção 1. BattlEye e outros anti-cheats continuam fora.
+
+**Objetivo.** Permitir `Offline Record` em qualquer jogo da Steam nativa com EasyAntiCheat cuja configuração indique o executável real. O recurso fica atrás de uma opção desligada por padrão. O catálogo de 5.2 continua sendo a lista de jogos **testados**.
+
+**Fato verificado (27/12/2026).** `EasyAntiCheat/settings.json` tem o campo `executable`, relativo à pasta que contém `EasyAntiCheat`. Nos três jogos do catálogo, ele leva exatamente ao executável da tabela 5.2: Elden Ring `Game/eldenring.exe`; Nightreign `Game/nightreign.exe` (pasta `easyanticheat` em minúsculas); LOTF `LOTF2\Binaries\Win64\LOTF2-Win64-Shipping.exe` (com `\`). O arquivo começa com BOM.
+
+**Riscos que justificam o modelo.** (1) Um jogo desconhecido pode abrir e conectar sem o EAC: kick ou ban. (2) O save pode mudar sem que se saiba onde fica. (3) Um jogo só online grava pouco. Não abrir sem o EAC não é um risco: o wrapper falha fechado (5.4) e a limpeza restaura a pasta.
+
+#### Regras
+
+1. **Opção.** `AppSettings.OfflineRecordUntested` (bool, padrão `false`), nas Settings como `Allow Offline Record on untested EasyAntiCheat games`, com uma linha de aviso sobre risco de ban. CLI: `settings` mostra e altera.
+2. **Resolução** (`OfflineEacResolver.Resolve(GameInfo)`, novo; substitui as chamadas de UI e prepare a `OfflineEacCatalog.Find`):
+   - **No catálogo:** devolve a entrada com `Tested = true`, como hoje.
+   - **Fora do catálogo e opção ligada:** Steam nativa, `game.Id == game.RawId`, AppId válido. Procura `EasyAntiCheat/settings.json`, sem diferenciar maiúsculas, na raiz da instalação e nas subpastas de primeiro nível. Exige exatamente um. Lê `executable` com o JSON do .NET, tolerando o BOM; troca `\` por `/` e resolve relativo à pasta que contém `EasyAntiCheat`.
+   - **Recusa (devolve null) se:** o caminho resolvido sair da instalação (após `GetFullPath`); não terminar em `.exe`; não existir; ou houver mais de um `settings.json`.
+   - **Resultado:** `Tested = false`, `Exe` relativo à instalação, `Launcher = null` (vem do comando da Steam, item 4) e `Saves = null` (item 5).
+   - **Opção desligada:** null, como hoje para jogos fora do catálogo.
+3. **Registro da sessão.** A entrada resolvida (`appId`, `tested`, `exe`, `launcher`, lista de pastas de save) é gravada no diário (5.3) antes de qualquer arquivo entrar na pasta do jogo. `offline-cleanup`, `offline-recover` e `Covers` passam a usar o diário. Com o diário ilegível, usam o catálogo (testados) ou `offline/<appid>/entry.json`, gravado junto com o pedido (não testados). Desligar a opção, atualizar o jogo ou mudar o `settings.json` no meio da sessão nunca impede a limpeza.
+4. **Iniciador.** O wrapper passa a `offline-prepare` os argumentos do comando da Steam que terminam em `.exe` (`--command-exe <caminho>`, um por argumento).
+   - **Testado:** continua usando o `Launcher` do catálogo.
+   - **Não testado:** o iniciador é o único desses caminhos que está dentro da instalação e não é o `Exe`.
+   - Zero ou mais de um candidato: recusa (`the game doesn't start through a single launcher in its folder`), com `abandon` como em 5.4. Se o comando da Steam já for o próprio `Exe`, recusa também.
+5. **Saves (não testados).** Antes de abrir, copiar de `drive_c/users/steamuser/` as pastas `AppData`, `Documents` e `Saved Games` que existirem, para `games/<appid>/save-backups/<data>/`, como `BackUpSaves` já faz.
+   - **Excluir:** `AppData/Local/Temp`, `AppData/Local/Microsoft`, `AppData/LocalLow/Microsoft`, `AppData/Local/D3DSCache`, `AppData/Local/NVIDIA`, `AppData/Local/AMD`, pastas chamadas `Cache`, `GPUCache`, `ShaderCache` ou `CEF`, e links simbólicos (não seguir).
+   - **Limite:** 2 GiB no total, medido antes de copiar. Acima disso, recusar com o tamanho e as três maiores pastas, sem abrir o jogo.
+   - Manter os 2 últimos backups, como hoje.
+6. **Wrapper.** Trocar o `case` fixo de AppIds (`@APPIDS@`) por: AppId só com dígitos, e existência de `<data>/offline/<appid>/`. Sem essa pasta, `exec "$@"` imediato, como hoje para AppIds fora da lista. O resto de 5.4 não muda. O script continua sem ler o estado como código.
+7. **UI.**
+   - Testado: botão `Offline Record`, como hoje.
+   - Não testado com a opção ligada: botão `Offline Record (untested)` e confirmação reforçada, com o nome do jogo e quatro itens: risco de ban se o jogo conectar; recomendação de pôr a Steam em modo offline antes; o jogo pode não abrir sem o EAC (nada fica na pasta); backup de `AppData`, `Documents` e `Saved Games`, com o tamanho.
+   - Opção desligada: `Anti-Cheat Blocks Recording`, como hoje, com uma dica de que a opção existe.
+   - `Program.cs` troca `offline.appIds` por um campo por jogo: `offlineRecord: "tested" | "untested" | null`.
+8. **Demais usos do catálogo.** `ShaderCompilerCoordinator` (`offlineCapable`) e `CompiledCache` (trava de sessão) passam a usar o resolvedor ou o diário. A lista de uso de `offline-cleanup` e `offline-recover` mostra os testados mais os AppIds com pasta de estado (`KnownAppIds`). Uma sessão pendente de jogo não testado continua visível e limpável com a opção desligada.
+9. **Promoção.** Um jogo não testado que funcionar entra no catálogo à mão, como o Elden Ring, com o teste registrado em 5.2. Nada é promovido sozinho.
+10. **Testes.** Resolver: com e sem BOM, `\` e `/`, pasta em minúsculas, dois `settings.json`, executável fora da instalação (`..`), inexistente ou sem `.exe`, opção desligada, Flatpak. Iniciador: zero, um ou dois candidatos, e o comando já sendo o exe. Saves: exclusões, link simbólico, limite. Limpeza com a opção desligada no meio e com diário ilegível usando `entry.json`. Wrapper: AppId sem pasta de estado sai sem efeito, e AppId não numérico também. Catálogo sem regressão.
+
+#### Fora do escopo
+- Detectar se o jogo conectou à rede, ou bloquear a rede do processo.
+- BattlEye, Heroic, Lutris, Flatpak.
+- Promover jogos ao catálogo automaticamente.
 
 ## 6. Fase 4: compilação
 
@@ -395,5 +438,6 @@ Só abrir online depois de 1 a 4 passarem.
    - Nightreign, 26/12/2026: concluído. 5 min de jogo; a limpeza terminou cerca de 3 s depois de o jogo fechar.
 5. Fase 4.
    - 6.8 (cache separado na NVIDIA): especificada em 27/12/2026. Fase 0 concluída no mesmo dia (sessões 1 e 2); falta só o teste sem o hook, que não bloqueia. Fase 1: código e testes concluídos em 27/12/2026 (item 1 num commit próprio, itens 2 a 10 em outro). Teste manual com o Nightreign concluído em 27/12/2026 (seção 6.8, 'Teste manual'). Falta o LOTF com volume maior.
+   - 5.10 (Offline Record em jogos com EAC não testados): especificada em 27/12/2026. Implementar num commit próprio, depois do que já está no `main`. Teste manual: um jogo com EAC fora do catálogo instalado no notebook ou no desktop.
 
 Uma fase por commit, sem `Co-Authored-By` e sem aspas duplas na mensagem. Manter mínimas as mudanças em `upstream/`. Parar e devolver a dúvida se algum fato da seção 2 não se confirmar ou se for preciso instalar arquivos na pasta do jogo por outro caminho que não o wrapper.
