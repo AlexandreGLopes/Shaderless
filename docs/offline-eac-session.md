@@ -339,6 +339,15 @@ Registrar os resultados nesta seção, com data, antes da Fase 1.
 
 No notebook: compilar o Nightreign (`Recorded Only`), conferir que o cache do jogo não mudou, comparar, fazer `Add`, jogar alguns minutos, conferir no hook que a parte nova foi lida e fazer `Undo`. Em seguida, com o LOTF, compilar a partir dos arquivos do jogo (Unreal 5.1), para ter um volume maior.
 
+**Resultado (notebook, Nightreign, 27/12/2026):**
+- **Compilação:** `Recorded Only` gravou em `compiled/2622380/` (5.008 entradas). Os hashes do cache do jogo (`nvidiav1`, `VKD3D_shader_cache`, `mesa_shader_cache_sf`) ficaram idênticos.
+- **Comparação:** `1 new, 5,007 already in the game's cache, 28 only in the game's`, igual ao script independente. Com o cache do jogo como doador, o compilado saiu com o dicionário do jogo (`0x04bb99e8`).
+- **Add:** criou `shaderless_part1` (1 entrada + `_NVDICT_`) e um backup. Aberto pela Steam, o jogo recebeu `READ_ONLY_APP_NAME=steamapp_merged_shader_cache;shaderless_part1;steam_shader_cache` e manteve a parte aberta.
+- **Trava:** com o jogo aberto, `cache-undo` recusou sem alterar nada. Os processos `proton` têm `SteamAppId` e `SteamGameId` iguais ao do jogo, como a detecção de Proton rodando supõe.
+- **Undo:** depois de fechar o jogo, o cache voltou aos hashes de antes da compilação.
+- **Revisão:** `Add` sobre cópias reais (um subconjunto de 1.000 chaves do jogo e o compilado de outro dicionário) gerou uma parte com as 4.034 chaves que faltavam, com registros idênticos byte a byte e o `_NVDICT_` do compilado. Repetir `Add` não fez nada, e `Undo` devolveu os originais.
+- **Falta:** o LOTF com volume maior.
+
 ## 7. Testes
 
 Automatizados, com pastas temporárias e `TestDataDirOverride`:
@@ -382,6 +391,6 @@ Só abrir online depois de 1 a 4 passarem.
    - Abertura normal pelo mesmo wrapper, sem pedido: abriu com o EAC e com a pasta intacta.
    - Nightreign, 26/12/2026: concluído. 5 min de jogo; a limpeza terminou cerca de 3 s depois de o jogo fechar.
 5. Fase 4.
-   - 6.8 (cache separado na NVIDIA): especificada em 27/12/2026. Fase 0 concluída no mesmo dia (sessões 1 e 2); falta só o teste sem o hook, que não bloqueia. Fase 1: código e testes concluídos em 27/12/2026 (item 1 num commit próprio, itens 2 a 10 em outro). Falta o teste manual no notebook (seção 6.8, 'Teste manual').
+   - 6.8 (cache separado na NVIDIA): especificada em 27/12/2026. Fase 0 concluída no mesmo dia (sessões 1 e 2); falta só o teste sem o hook, que não bloqueia. Fase 1: código e testes concluídos em 27/12/2026 (item 1 num commit próprio, itens 2 a 10 em outro). Teste manual com o Nightreign concluído em 27/12/2026 (seção 6.8, 'Teste manual'). Falta o LOTF com volume maior.
 
 Uma fase por commit, sem `Co-Authored-By` e sem aspas duplas na mensagem. Manter mínimas as mudanças em `upstream/`. Parar e devolver a dúvida se algum fato da seção 2 não se confirmar ou se for preciso instalar arquivos na pasta do jogo por outro caminho que não o wrapper.
