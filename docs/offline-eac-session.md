@@ -88,6 +88,9 @@ Só o wrapper instala o gravador. Se ele não estiver configurado na Steam, o jo
 |---|---|---|---|
 | 1501750 | `LOTF2.exe` | `LOTF2/Binaries/Win64/LOTF2-Win64-Shipping.exe` | `AppData/Local/LOTF2/Saved/SaveGames` |
 | 2622380 | `Game/start_protected_game.exe` | `Game/nightreign.exe` | `AppData/Roaming/Nightreign` |
+| 1245620 | `Game/start_protected_game.exe` | `Game/eldenring.exe` | `AppData/Roaming/EldenRing` |
+
+**Elden Ring (27/12/2026).** Mesma estrutura do Nightreign, conferida na instalação do notebook (build 25827938): iniciador e executável em `Game/`, EAC em `Game/EasyAntiCheat`, saves em `AppData/Roaming/EldenRing/<steamid>`. O leitor FromSoftware já reconhece `eldenring.exe` (`Data0`–`Data3` e `DLC`). Teste manual em 27/12/2026, no notebook (NVIDIA, GE-Proton10-34): pelo wrapper, o jogo abriu direto em `eldenring.exe`, sem processo do EAC. O save foi copiado antes, e cerca de 1 min de jogo gravou 2.754 pipelines. A pasta `Game/` ficou sem arquivos do Shaderless segundos depois de fechar.
 
 Só entram jogos testados no Linux. Não usar o `offline-eac.json` do upstream.
 

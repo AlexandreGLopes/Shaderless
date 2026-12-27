@@ -158,7 +158,7 @@ public class OfflinePhase3CleanupTests
     [TestMethod]
     public void Catalog_HasOnlyTheTwoTestedGames()
     {
-        CollectionAssert.AreEqual(new[] { "1501750", "2622380" }, OfflineEacCatalog.All.Select(g => g.AppId).ToArray());
+        CollectionAssert.AreEqual(new[] { "1245620", "1501750", "2622380" }, OfflineEacCatalog.All.Select(g => g.AppId).ToArray());
         Assert.AreEqual("LOTF2/Binaries/Win64", OfflineEacCatalog.Find("1501750")!.ExeRelativeDir);
         Assert.AreEqual("LOTF2-Win64-Shipping.exe", OfflineEacCatalog.Find("1501750")!.ExeName);
         Assert.AreEqual("nightreign.exe", OfflineEacCatalog.Find(AppId)!.ExeName);

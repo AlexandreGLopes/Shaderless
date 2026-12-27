@@ -204,7 +204,7 @@ WINEDLLOVERRIDES="d3d12=n,b" %command%
 
 It's for recording only, so a later compile covers what the game really uses. It isn't a way to play online without anti-cheat: Shaderless is designed to have its files out of the folder before the game opens with EasyAntiCheat again.
 
-**Supported games:** *Lords of the Fallen* (1501750) and *ELDEN RING NIGHTREIGN* (2622380), from the native (not Flatpak) Steam. Other games are refused on purpose.
+**Supported games:** *ELDEN RING* (1245620), *Lords of the Fallen* (1501750) and *ELDEN RING NIGHTREIGN* (2622380), from the native (not Flatpak) Steam. Other games are refused on purpose.
 
 **Set up once per game**
 
