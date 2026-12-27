@@ -202,9 +202,9 @@ class Program
         bool fromWrapper = args.Length == 3 && args[2] == "--from-wrapper";
         string appId = args.Length == 2 || fromWrapper ? args[1] : "";
         if (!OfflineSessionStore.IsValidAppId(appId) ||
-            (OfflineEacCatalog.Find(appId) == null && !OfflineSessionStore.HasJournal(appId)))
+            (OfflineSessionStore.SessionEntry(appId) == null && !OfflineSessionStore.HasJournal(appId)))
         {
-            Console.WriteLine($"Usage: ./run-cli.sh offline-cleanup <appid>   ({string.Join(", ", OfflineEacCatalog.All.Select(g => g.AppId))})");
+            Console.WriteLine($"Usage: ./run-cli.sh offline-cleanup <appid>   ({string.Join(", ", OfflineSessionStore.KnownAppIds())})");
             return 1;
         }
         var result = OfflineCleanup.Clean(appId, new OfflineCleanupOptions { FromWrapper = fromWrapper });
@@ -218,9 +218,9 @@ class Program
     {
         bool apply = args.Length == 3 && args[2] == "--yes";
         string appId = args.Length == 2 || apply ? args[1] : "";
-        if (OfflineEacCatalog.Find(appId) == null)
+        if (!OfflineSessionStore.IsValidAppId(appId) || OfflineSessionStore.SessionEntry(appId) == null)
         {
-            Console.WriteLine($"Usage: ./run-cli.sh offline-recover <appid> [--yes]   ({string.Join(", ", OfflineEacCatalog.All.Select(g => g.AppId))})");
+            Console.WriteLine($"Usage: ./run-cli.sh offline-recover <appid> [--yes]   ({string.Join(", ", OfflineSessionStore.KnownAppIds())})");
             return 1;
         }
         var result = OfflineCleanup.Recover(appId, apply);
@@ -232,7 +232,11 @@ class Program
     /// <summary>Run by the Steam wrapper, which reads the shaderless-session: lines. 0 prepared, 3 expired request.</summary>
     static int PrepareOfflineSession(string[] args)
     {
-        var result = OfflinePrepare.Run(args.Length == 2 ? args[1] : "");
+        // offline-prepare <appid> [--command-exe <path>]...  (5.10: the .exe arguments of Steam's command)
+        var commandExes = new List<string>();
+        for (int i = 2; i + 1 < args.Length; i += 2)
+            if (args[i] == "--command-exe") commandExes.Add(args[i + 1]);
+        var result = OfflinePrepare.Run(args.Length >= 2 ? args[1] : "", new OfflinePrepareOptions { CommandExes = commandExes });
         foreach (var message in result.Messages) Console.Error.WriteLine($"  {message}");
         if (result.Status == OfflinePrepareStatus.Prepared)
         {
@@ -260,7 +264,13 @@ class Program
         Console.WriteLine($"Offline Record: {game.Name} opens WITHOUT EasyAntiCheat.");
         Console.WriteLine("  * Using this is at your own risk: your account can be banned.");
         Console.WriteLine("  * Put Steam in offline mode BEFORE you continue.");
-        Console.WriteLine("  * Your save is backed up first.");
+        if (OfflineRecord.For(game) is { Tested: false })
+        {
+            Console.WriteLine("  * THIS GAME IS NOT TESTED. If it connects to the network without EasyAntiCheat, the account can be kicked or banned.");
+            Console.WriteLine("  * It may not open without EasyAntiCheat. Nothing stays in its folder if it doesn't.");
+            Console.WriteLine("  * AppData, Documents and Saved Games of the Wine prefix are backed up first (at most 2 GiB).");
+        }
+        else Console.WriteLine("  * Your save is backed up first.");
         Console.WriteLine("  * While a session is pending, don't remove the script from the launch options.");
         Console.WriteLine($"  * Launch options (add before %command%, keep what you already have): {OfflineWrapper.LaunchOption}");
         Console.WriteLine("    Remove any bash -c '...' part that replaces the game's executable.");
@@ -331,6 +341,12 @@ class Program
                 settings = settings with { AutoCompileOnExit = val };
                 modified = true;
             }
+            else if (args[i].Equals("--offline-untested", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            {
+                bool val = args[++i] is "on" or "true" or "1";
+                settings = settings with { OfflineRecordUntested = val };
+                modified = true;
+            }
             else if ((args[i].Equals("--max-cache-gb", StringComparison.OrdinalIgnoreCase) ||
                       args[i].Equals("--max-cache", StringComparison.OrdinalIgnoreCase)) && i + 1 < args.Length)
             {
@@ -356,7 +372,8 @@ class Program
         Console.WriteLine($"  Auto-Record All Games:          {(settings.AutoRecordAllGames ? "ON" : "OFF")}");
         Console.WriteLine($"  Auto-Compile After Game Closes: {(settings.AutoCompileOnExit ? "ON" : "OFF")}");
         Console.WriteLine($"  Max Shader Cache Size:          {settings.EffectiveMaxCacheSizeGb} GB (5-500 GB)");
-        Console.WriteLine("\nUsage: ./run-cli.sh settings [--auto-record on|off] [--auto-compile on|off] [--max-cache-gb <5..500>]\n");
+        Console.WriteLine($"  Offline Record on untested EasyAntiCheat games: {(settings.OfflineRecordUntested ? "ON" : "OFF")}  (risk of ban)");
+        Console.WriteLine("\nUsage: ./run-cli.sh settings [--auto-record on|off] [--auto-compile on|off] [--max-cache-gb <5..500>] [--offline-untested on|off]\n");
         return 0;
     }
 

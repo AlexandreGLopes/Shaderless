@@ -194,20 +194,26 @@ class Program
                 var crashLog = Shaderless.Core.CrashLogger.GetStatus();
                 var offline = new
                 {
-                    appIds = OfflineEacCatalog.All.Select(g => g.AppId).ToArray(),
                     launchOption = OfflineWrapper.LaunchOption,
                     sessions = ReadOfflineSessions()
                 };
+
+                // offlineRecord per game: "tested", "untested" or null (5.10). Only games with EasyAntiCheat are looked at.
+                var camel = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+                var gamesNode = JsonSerializer.SerializeToNode(games, camel)!.AsArray();
+                for (int i = 0; i < games.Count; i++)
+                    gamesNode[i]!["offlineRecord"] = games[i].AntiCheat == "EasyAntiCheat"
+                        ? OfflineEacResolver.Kind(games[i], settings) : null;
 
                 var payload = JsonSerializer.Serialize(new
                 {
                     type = "state",
                     driver,
-                    games,
+                    games = gamesNode,
                     settings,
                     crashLog,
                     offline
-                }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+                }, camel);
 
                 SafeSendWebMessage(payload);
             }
@@ -585,6 +591,25 @@ class Program
                         lock (offlineGate) expiredNotices.Remove(appId);
                         await SendCurrentStateAsync(waitIfBusy: true);
                     }
+                    else if (action == "offline-preview")
+                    {
+                        // the size of the save backup an untested game would get, for the confirmation dialog
+                        string gameId = doc.RootElement.GetProperty("gameId").GetString()!;
+                        var game = lastKnownGames.FirstOrDefault(g => g.Id == gameId);
+                        string? sizeText = null;
+                        if (game != null && OfflineRecord.For(game) is { Tested: false })
+                        {
+                            try
+                            {
+                                sizeText = OfflineSaves.Describe(OfflineSaves.Measure(
+                                    OfflineSaves.UserDir(game.Id, game.InstallPath, game.PrefixPath)));
+                            }
+                            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { sizeText = $"unknown ({e.Message})"; }
+                        }
+                        SafeSendWebMessage(JsonSerializer.Serialize(
+                            new { type = "offline-preview", gameId, backup = sizeText },
+                            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+                    }
                     else if (action == "offline-record")
                     {
                         string gameId = doc.RootElement.GetProperty("gameId").GetString()!;
@@ -635,6 +660,10 @@ class Program
                         bool autoCompile = doc.RootElement.TryGetProperty("autoCompileOnExit", out var acProp)
                             ? acProp.GetBoolean()
                             : current.AutoCompileOnExit;
+                        bool offlineUntested = doc.RootElement.TryGetProperty("offlineRecordUntested", out var ouProp) &&
+                            ouProp.ValueKind is JsonValueKind.True or JsonValueKind.False
+                            ? ouProp.GetBoolean()
+                            : current.OfflineRecordUntested;
                         int maxCacheGb = current.EffectiveMaxCacheSizeGb;
                         if (doc.RootElement.TryGetProperty("maxCacheSizeGb", out var mcProp))
                         {
@@ -649,7 +678,8 @@ class Program
                         {
                             AutoRecordAllGames = autoRecord,
                             AutoCompileOnExit = autoCompile,
-                            MaxCacheSizeGb = maxCacheGb
+                            MaxCacheSizeGb = maxCacheGb,
+                            OfflineRecordUntested = offlineUntested
                         };
                         Shaderless.Core.SettingsManager.Save(updated);
                         ProtonRunner.RefreshInstalledProtonShaderCacheSettings(updated);

@@ -181,7 +181,7 @@ public static partial class OfflineCleanup
 
     sealed class Session(string appId, OfflineJournal journal, OfflineCleanupOptions o, List<string> messages)
     {
-        readonly OfflineEacGame _game = OfflineEacCatalog.Find(appId)!;   // the journal's validation requires it
+        readonly OfflineEacGame _game = journal.EntryFor(appId)!;   // the journal's validation requires it
         string Dir => journal.ExeDir;
 
         OfflineCleanupResult Result(OfflineCleanupStatus status, params string[] remaining) => new(appId, status, messages, remaining);

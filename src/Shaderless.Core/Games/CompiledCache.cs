@@ -191,7 +191,7 @@ public static class CompiledCache
     {
         var compile = CompileWork.TryLock(game.Id);
         if (compile == null) return null;
-        if (OfflineEacCatalog.Find(game.RawId) == null) return new(compile, null);
+        if (!OfflineEacResolver.IsCapableOrPending(game)) return new(compile, null);
         var session = OfflineSessionStore.TryCompileLock(game.RawId);
         if (session != null) return new(compile, session);
         compile.Dispose();

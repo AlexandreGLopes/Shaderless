@@ -10,7 +10,8 @@ public record AppSettings(
     IReadOnlyList<string>? DisabledAutoRecordGameIds = null,
     int MaxCacheSizeGb = AppSettings.DefaultMaxCacheSizeGb,
     bool HasSeenWelcome = false,
-    string? DismissedUpdateTag = null
+    string? DismissedUpdateTag = null,
+    bool OfflineRecordUntested = false   // docs/offline-eac-session.md, 5.10: Offline Record for EasyAntiCheat games outside the catalog
 )
 {
     public const int DefaultMaxCacheSizeGb = 10;

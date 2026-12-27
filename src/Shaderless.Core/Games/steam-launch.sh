@@ -8,9 +8,9 @@ appid=
 for arg in "$@"; do
     case $arg in AppId=*) appid=${arg#AppId=}; break ;; esac
 done
+# only digits: the id becomes a folder name below
 case $appid in
-    @APPIDS@) ;;
-    *) exec "$@" ;;
+    '' | *[!0-9]*) exec "$@" ;;
 esac
 
 self=${BASH_SOURCE[0]}
@@ -18,6 +18,8 @@ self=${BASH_SOURCE[0]}
 bin=${self%/*}
 data=${bin%/*}
 state=$data/offline/$appid
+# a game Shaderless never asked a session for has no state folder (docs 5.10)
+[ -d "$state" ] || exec "$@"
 journal=$state/session.json
 request=$state/request.json
 taken=$state/request.taken.json
@@ -92,7 +94,12 @@ abandon() {
 signal_status() { case $signal in HUP) echo 129 ;; INT) echo 130 ;; *) echo 143 ;; esac; }
 
 mv -f -- "$request" "$taken" || fail "can't take the offline request. The game was not opened."
-output=$(run_cli offline-prepare "$appid")
+# the .exe arguments of Steam's command: where the launcher of a game outside the catalog comes from
+exes=()
+for arg in "$@"; do
+    case $arg in *.[eE][xX][eE]) exes+=(--command-exe "$arg") ;; esac
+done
+output=$(run_cli offline-prepare "$appid" "${exes[@]}")
 prepared=$?
 if [ -n "$signal" ]; then
     abandon

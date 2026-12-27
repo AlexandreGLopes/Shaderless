@@ -59,7 +59,7 @@ public class ShaderCompilerCoordinator
         // held until the compile ends: nothing else compiles here or writes this game's cache meanwhile
         using var workLock = CompileWork.TryLock(game.Id);
         // held until the compile ends: an offline session must not start under it
-        bool offlineCapable = game.Source == GameSource.Steam && OfflineEacCatalog.Find(game.RawId) != null;
+        bool offlineCapable = OfflineEacResolver.IsCapableOrPending(game);
         using var compileLock = offlineCapable ? OfflineSessionStore.TryCompileLock(game.RawId) : null;
         string? sessionBlock = OfflineSessionGuard.LaunchBlockReason(game) ??
             (offlineCapable && compileLock == null ? $"'{game.Name}' is busy: another compile or an offline session is using it." : null) ??

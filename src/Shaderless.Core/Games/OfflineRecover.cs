@@ -29,9 +29,9 @@ public static partial class OfflineCleanup
         var messages = new List<string>();
         OfflineRecoverResult Result(bool ended) => new(appId, ended, messages);
 
-        if (!Store.IsValidAppId(appId) || OfflineEacCatalog.Find(appId) is not { } game)
+        if (!Store.IsValidAppId(appId) || Store.SessionEntry(appId) is not { } game)
         {
-            messages.Add($"'{appId}' is not a game of the offline catalog");
+            messages.Add($"'{appId}' is not a game of the offline catalog, and has no offline session state");
             return Result(false);
         }
         try

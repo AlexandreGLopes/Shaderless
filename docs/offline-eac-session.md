@@ -230,6 +230,16 @@ Decidido com o usuário em 27/12/2026. Substitui, para jogos com EasyAntiCheat, 
 9. **Promoção.** Um jogo não testado que funcionar entra no catálogo à mão, como o Elden Ring, com o teste registrado em 5.2. Nada é promovido sozinho.
 10. **Testes.** Resolver: com e sem BOM, `\` e `/`, pasta em minúsculas, dois `settings.json`, executável fora da instalação (`..`), inexistente ou sem `.exe`, opção desligada, Flatpak. Iniciador: zero, um ou dois candidatos, e o comando já sendo o exe. Saves: exclusões, link simbólico, limite. Limpeza com a opção desligada no meio e com diário ilegível usando `entry.json`. Wrapper: AppId sem pasta de estado sai sem efeito, e AppId não numérico também. Catálogo sem regressão.
 
+#### O que foi implementado (27/12/2026)
+
+Código e testes concluídos (`OfflineUntestedTests`), sem teste manual com um jogo não testado. Pontos que a especificação deixou abertos e como ficaram:
+- **Backups.** Jogo não testado mantém 2 backups (item 5). O catálogo continua com 5 (5.5): o 'como hoje' do item 5 não vale para o código atual.
+- **Pedido x preparação.** `offline-prepare` resolve de novo o jogo (a opção precisa estar ligada) e recusa se o `executable` mudou desde o `entry.json` gravado com o pedido.
+- **Três maiores pastas** (recusa por tamanho): `AppData/<Local|LocalLow|Roaming>/<pasta>` e `Documents/<pasta>`, `Saved Games/<pasta>`, sem aninhar.
+- **Diários antigos** (de jogos do catálogo, sem `entry`) usam o catálogo.
+- **CLI:** `settings --offline-untested on|off`; `offline-prepare <appid> [--command-exe <caminho>]...`.
+- **UI:** a mensagem `offline-preview` devolve o tamanho do backup para o modal.
+
 #### Fora do escopo
 - Detectar se o jogo conectou à rede, ou bloquear a rede do processo.
 - BattlEye, Heroic, Lutris, Flatpak.

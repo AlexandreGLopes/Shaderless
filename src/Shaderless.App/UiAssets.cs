@@ -945,6 +945,15 @@ public static class UiAssets
         <button class="btn-secondary" style="padding: 4px 10px; font-size: 12px;" onclick="closeOfflineRecord()">✕ Close</button>
       </div>
       <div class="modal-body" style="gap: 12px;">
+        <div class="offline-notice" id="offline-untested" style="margin: 0; display: none;">
+          <strong><span id="offline-untested-name"></span> was never tested without EasyAntiCheat.</strong>
+          <ul style="padding-left: 18px; display: flex; flex-direction: column; gap: 4px; margin-top: 6px;">
+            <li><strong>Risk of ban:</strong> if the game connects to the network without EasyAntiCheat, the account can be kicked or banned.</li>
+            <li><strong>Put Steam in offline mode before you start</strong>; this is strongly recommended.</li>
+            <li>The game may not open without EasyAntiCheat. If it doesn't, nothing is left in its folder.</li>
+            <li>AppData, Documents and Saved Games of the game's Wine prefix are backed up first: <span id="offline-backup-size"></span>.</li>
+          </ul>
+        </div>
         <div class="offline-notice" style="margin: 0;">
           <strong>Risk of ban: you use this at your own risk, with your own account.</strong> The game opens without EasyAntiCheat
           and Shaderless puts a recorder DLL in its folder until you close it. There is no guarantee against a ban.
@@ -1010,6 +1019,17 @@ public static class UiAssets
           </div>
           <label class="toggle-switch">
             <input type="checkbox" id="chk-auto-compile" onchange="saveSettings()">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <h3>Allow Offline Record on untested EasyAntiCheat games <span style="font-size: 11px; color: var(--text-muted); font-weight: 400;">(Default: OFF)</span></h3>
+            <p style="color: #d29922;">Risk of ban: these games were never tested without EasyAntiCheat here. If one connects to the network that way, the account can be kicked or banned. Use Steam's offline mode.</p>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="chk-offline-untested" onchange="saveSettings()">
             <span class="toggle-slider"></span>
           </label>
         </div>
@@ -1418,12 +1438,12 @@ public static class UiAssets
       }
     }
 
-    let currentOffline = { appIds: [], launchOption: '', sessions: [] };
+    let currentOffline = { launchOption: '', sessions: [] };
     let offlineGameId = null;
 
     // games an offline session can be recorded for
     function isOfflineCapable(g) {
-      return g.antiCheat === 'EasyAntiCheat' && getGameSourceKey(g) === 'steam' && !g.isFlatpak && currentOffline.appIds.includes(g.id);
+      return g.antiCheat === 'EasyAntiCheat' && getGameSourceKey(g) === 'steam' && !g.isFlatpak && !!g.offlineRecord;
     }
 
     function offlineSessionOf(g) {
@@ -1436,7 +1456,12 @@ public static class UiAssets
       const g = (currentGames || []).find(x => x.id === id);
       if (!g) return;
       offlineGameId = id;
-      document.getElementById('offline-title').textContent = `Offline Record: ${g.name}`;
+      const untested = g.offlineRecord === 'untested';
+      document.getElementById('offline-title').textContent = `Offline Record${untested ? ' (untested)' : ''}: ${g.name}`;
+      document.getElementById('offline-untested').style.display = untested ? 'block' : 'none';
+      document.getElementById('offline-untested-name').textContent = g.name;
+      document.getElementById('offline-backup-size').textContent = 'calculating the size…';
+      if (untested) post({ action: 'offline-preview', gameId: id });
       document.getElementById('offline-option').textContent = currentOffline.launchOption;
       // confirmed again for every session
       document.getElementById('offline-accept').checked = false;
@@ -1507,6 +1532,7 @@ public static class UiAssets
       closeMaxCacheDropdown();
       document.getElementById('chk-auto-record').checked = !!currentSettings.autoRecordAllGames;
       document.getElementById('chk-auto-compile').checked = !!currentSettings.autoCompileOnExit;
+      document.getElementById('chk-offline-untested').checked = !!currentSettings.offlineRecordUntested;
       syncMaxCacheControls(currentSettings.maxCacheSizeGb || 10);
       syncCrashLogControls();
       document.getElementById('settings-modal').style.display = 'flex';
@@ -1675,12 +1701,14 @@ public static class UiAssets
       const autoRecord = document.getElementById('chk-auto-record').checked;
       const autoCompile = document.getElementById('chk-auto-compile').checked;
       const maxCacheSizeGb = getSelectedMaxCacheGb();
-      currentSettings = { ...currentSettings, autoRecordAllGames: autoRecord, autoCompileOnExit: autoCompile, maxCacheSizeGb };
+      const offlineRecordUntested = document.getElementById('chk-offline-untested').checked;
+      currentSettings = { ...currentSettings, autoRecordAllGames: autoRecord, autoCompileOnExit: autoCompile, maxCacheSizeGb, offlineRecordUntested };
       post({
         action: 'save-settings',
         autoRecordAllGames: autoRecord,
         autoCompileOnExit: autoCompile,
-        maxCacheSizeGb
+        maxCacheSizeGb,
+        offlineRecordUntested
       });
     }
 
@@ -1809,9 +1837,11 @@ public static class UiAssets
         } else if (msg.type === 'game-updated') {
           if (msg.game && currentGames) {
             const idx = currentGames.findIndex(g => g.id === msg.game.id);
-            if (idx >= 0) currentGames[idx] = msg.game;
+            if (idx >= 0) { msg.game.offlineRecord = currentGames[idx].offlineRecord; currentGames[idx] = msg.game; }
             renderGames();
           }
+        } else if (msg.type === 'offline-preview') {
+          if (msg.gameId === offlineGameId && msg.backup) document.getElementById('offline-backup-size').textContent = msg.backup;
         } else if (msg.type === 'offline') {
           currentOffline.sessions = msg.sessions || [];
           renderGames();
@@ -1941,6 +1971,8 @@ public static class UiAssets
         const chkComp = document.getElementById('chk-auto-compile');
         if (chkRec) chkRec.checked = !!currentSettings.autoRecordAllGames;
         if (chkComp) chkComp.checked = !!currentSettings.autoCompileOnExit;
+        const chkOffline = document.getElementById('chk-offline-untested');
+        if (chkOffline) chkOffline.checked = !!currentSettings.offlineRecordUntested;
         syncMaxCacheControls(currentSettings.maxCacheSizeGb || 10);
 
         if (!welcomeAutoShown && !currentSettings.hasSeenWelcome) {
@@ -2128,9 +2160,9 @@ public static class UiAssets
         const offlineSession = offlineSessionOf(g);
         const acBlockedButtonHtml = isOfflineCapable(g)
           ? `<button class="btn-primary" style="padding: 7px 12px; font-size: 12px; background-color: #8957e5; border-color: rgba(240, 246, 252, 0.15);" onclick="openOfflineRecord('${g.id}')"${isRunning ? ' disabled title="Close the game first"' : ' title="Record pipelines in an offline session, without EasyAntiCheat (at your own risk)"'}>
-                   ⏺ Offline Record
+                   ⏺ Offline Record${g.offlineRecord === 'untested' ? ' (untested)' : ''}
                  </button>`
-          : `<button class="btn-secondary" style="padding: 7px 12px; font-size: 12px; opacity: 0.65; cursor: not-allowed;" disabled title="${escapeHtml(`${g.antiCheat} blocks Record: a d3d12.dll in the game folder could get the account banned`)}">
+          : `<button class="btn-secondary" style="padding: 7px 12px; font-size: 12px; opacity: 0.65; cursor: not-allowed;" disabled title="${escapeHtml(`${g.antiCheat} blocks Record: a d3d12.dll in the game folder could get the account banned` + (g.antiCheat === 'EasyAntiCheat' && getGameSourceKey(g) === 'steam' && !g.isFlatpak ? '. Settings has an option to allow Offline Record on untested EasyAntiCheat games (risk of ban).' : ''))}">
                    ⛔ Anti-Cheat Blocks Record
                  </button>`;
         const defaultLaunchTitle = (needsRecordFirst && g.recorderInstalled)

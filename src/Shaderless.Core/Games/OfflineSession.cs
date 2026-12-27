@@ -44,6 +44,12 @@ public sealed record OfflineJournal
     public IReadOnlyList<OfflineFileEntry> Original { get; init; } = null!;
     public IReadOnlyList<string> Created { get; init; } = null!;
     public IReadOnlyDictionary<string, string> Hashes { get; init; } = null!;
+    /// <summary>The game's entry as resolved when the session opened (5.10), so that nothing changed later (the option, an
+    /// update, the settings.json) stops the cleanup. Null in a journal of a catalog game written before that.</summary>
+    public OfflineEacGame? Entry { get; init; }
+
+    /// <summary>The entry this session was opened with.</summary>
+    public OfflineEacGame? EntryFor(string appId) => Entry ?? OfflineEacCatalog.Find(appId);
 }
 
 /// <summary>A journal that exists: <see cref="Journal"/> when it is usable, otherwise <see cref="Problem"/> says why.
@@ -126,6 +132,9 @@ public static class OfflineSessionStore
     public static string StateDir(string appId) => Path.Combine(Root, RequireAppId(appId));
     public static string JournalPath(string appId) => Path.Combine(StateDir(appId), "session.json");
     public static string RequestPath(string appId) => Path.Combine(StateDir(appId), "request.json");
+    /// <summary>The entry an untested game was resolved to when the request was made: what a cleanup falls back to when the
+    /// journal can't be read.</summary>
+    public static string EntryPath(string appId) => Path.Combine(StateDir(appId), "entry.json");
     public static string LockPath(string appId) => Path.Combine(StateDir(appId), "lock");
     /// <summary>Held by the Steam wrapper (flock) from before the preparation until it exits; the game inherits it.</summary>
     public static string WrapperLockPath(string appId) => Path.Combine(StateDir(appId), "wrapper.lock");
@@ -140,6 +149,39 @@ public static class OfflineSessionStore
 
     static string RequireAppId(string appId) =>
         IsValidAppId(appId) ? appId : throw new ArgumentException($"'{appId}' is not a Steam AppId");
+
+    public static void WriteEntry(string appId, OfflineEacGame entry) =>
+        WriteAtomically(EntryPath(appId), JsonSerializer.SerializeToUtf8Bytes(entry, Json));
+
+    public static void DeleteEntry(string appId)
+    {
+        try { File.Delete(EntryPath(appId)); }
+        catch (DirectoryNotFoundException) { }
+    }
+
+    /// <summary>entry.json, or null when there is none or it can't be trusted.</summary>
+    public static OfflineEacGame? ReadEntry(string appId)
+    {
+        try
+        {
+            var e = JsonSerializer.Deserialize<OfflineEacGame>(File.ReadAllText(EntryPath(appId)), Json);
+            return e is { AppId: not null, Exe: not null } && e.AppId == appId && IsCleanRelative(e.Exe) &&
+                (e.Launcher == null || IsCleanRelative(e.Launcher)) ? e : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException) { return null; }
+    }
+
+    /// <summary>The entry to clean a game's session with: the journal's, else the catalog's (tested), else entry.json
+    /// (written with the request, for the games that aren't).</summary>
+    public static OfflineEacGame? SessionEntry(string appId)
+    {
+        if (!IsValidAppId(appId)) return null;
+        return ReadJournal(appId).Journal?.EntryFor(appId) ?? OfflineEacCatalog.Find(appId) ?? ReadEntry(appId);
+    }
+
+    static bool IsCleanRelative(string? path) =>
+        !string.IsNullOrEmpty(path) && !path.StartsWith('/') && path.IndexOf('\0') < 0 && path.IndexOf('\\') < 0 &&
+        !path.Split('/').Any(part => part is "" or "." or "..");
 
     /// <summary>Catalog ids plus every id that has a state folder.</summary>
     public static IReadOnlyList<string> KnownAppIds()
@@ -256,11 +298,16 @@ public static class OfflineSessionStore
             return "unknown session state";
         if (j.Nonce is not { Length: 32 } || !j.Nonce.All(char.IsAsciiHexDigit)) return "invalid session nonce";
         if (j.BuildId == null || j.Original == null || j.Created == null || j.Hashes == null) return "the journal is incomplete";
-        if (OfflineEacCatalog.Find(appId) is not { } game) return $"AppId {appId} is not in the offline catalog";
+        var game = j.EntryFor(appId);
+        if (game == null) return $"AppId {appId} has no entry for an offline session";
+        if (game.AppId != appId || !IsCleanRelative(game.Exe) || (game.Launcher != null && !IsCleanRelative(game.Launcher)))
+            return "the journal's entry is invalid";
+        if (OfflineEacCatalog.Find(appId) is { } tested && game.Tested && game.Exe != tested.Exe) return "the exe doesn't match the catalog";
+        if (!game.Tested && !game.Exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return "the journal's entry has no exe";
         if (!IsCleanAbsolute(j.InstallPath) || !IsCleanAbsolute(j.ExeDir)) return "invalid game folder path";
         if (!j.ExeDir.StartsWith(j.InstallPath + "/", StringComparison.Ordinal) ||
             !j.ExeDir[(j.InstallPath.Length + 1)..].Equals(game.ExeRelativeDir, StringComparison.OrdinalIgnoreCase))
-            return "the exe folder doesn't match the catalog";
+            return "the exe folder doesn't match the game's entry";
         if (!j.Created.All(OfflineSessionNames.IsSimpleName) || !j.Hashes.All(h => OfflineSessionNames.IsSimpleName(h.Key) && h.Value != null))
             return "the journal lists a name outside the exe folder";
         if (j.Original.Any(o => o?.Path == null || o.Path.Split('/').Any(part => part is "" or "." or "..")))
@@ -348,8 +395,8 @@ public static class OfflineSessionGuard
     static List<string> Pending(string? rawId)
     {
         var pending = new List<string>();
-        foreach (var g in OfflineEacCatalog.All)
-            if (OfflineSessionStore.HasJournal(g.AppId)) pending.Add(g.AppId);
+        foreach (var id in OfflineSessionStore.KnownAppIds())
+            if (OfflineSessionStore.HasJournal(id)) pending.Add(id);
         if (rawId != null && !pending.Contains(rawId) && OfflineSessionStore.HasJournal(rawId)) pending.Add(rawId);
         return pending;
     }
@@ -366,7 +413,7 @@ public static class OfflineSessionGuard
                 string install = AppPaths.GetCanonicalPath(j.InstallPath), full = AppPaths.GetCanonicalPath(dir);
                 if (full == install || full.StartsWith(install + "/", StringComparison.Ordinal)) return true;
             }
-            return OfflineEacCatalog.Find(appId) is { } game && Directory.Exists(dir) &&
+            return OfflineSessionStore.SessionEntry(appId) is { } game && Directory.Exists(dir) &&
                 Directory.EnumerateFiles(dir).Any(f => Path.GetFileName(f).Equals(game.ExeName, StringComparison.OrdinalIgnoreCase));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }

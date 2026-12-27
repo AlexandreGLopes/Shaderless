@@ -15,7 +15,7 @@ public static class OfflineWrapper
         using var stream = typeof(OfflineWrapper).Assembly.GetManifestResourceStream("Shaderless.Core.steam-launch.sh")
             ?? throw new InvalidOperationException("the Steam wrapper is missing from this build");
         using var reader = new StreamReader(stream);
-        return reader.ReadToEnd().Replace("\r\n", "\n").Replace("@APPIDS@", string.Join("|", OfflineEacCatalog.All.Select(g => g.AppId)));
+        return reader.ReadToEnd().Replace("\r\n", "\n");
     }
 
     /// <summary>shaderless-cli beside <paramref name="baseDir"/> (the release's bin/), or in a source build's CLI output.</summary>

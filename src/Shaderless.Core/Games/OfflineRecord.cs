@@ -12,21 +12,23 @@ public sealed record OfflineRecordOptions
     public Func<string, bool>? CommandExists { get; init; }
     public Func<GameLaunchSpec, (bool Ok, string? Error)>? ProcessStarter { get; init; }
     internal string? NativeDir { get; init; }
+    /// <summary>Tests: the settings to read the untested-games option from; null reads the data folder's.</summary>
+    internal AppSettings? Settings { get; init; }
 }
 
 /// <summary>What the Offline Record confirmation does: a request in the data folder, then Steam is asked to open the game.
 /// Nothing goes into the game's folder here.</summary>
 public static class OfflineRecord
 {
-    /// <summary>The catalog entry when this is a game an offline session can be recorded for.</summary>
-    public static OfflineEacGame? For(GameInfo game) =>
-        game.Source == GameSource.Steam && !game.IsFlatpak && game.Id == game.RawId ? OfflineEacCatalog.Find(game.Id) : null;
+    /// <summary>The entry (5.10) when this is a game an offline session can be recorded for: a tested one, or with the
+    /// option on one whose EasyAntiCheat settings name its exe.</summary>
+    public static OfflineEacGame? For(GameInfo game, AppSettings? settings = null) => OfflineEacResolver.Resolve(game, settings);
 
     public static OfflineRecordResult Start(GameInfo game, string? cliPath, OfflineRecordOptions? options = null)
     {
         var o = options ?? new OfflineRecordOptions();
         OfflineRecordResult No(string message) => new(false, message);
-        if (For(game) is not { } entry) return No($"Offline Record isn't available for '{game.Name}'.");
+        if (For(game, o.Settings) is not { } entry) return No($"Offline Record isn't available for '{game.Name}'.");
         string appId = entry.AppId;
         try
         {
@@ -46,11 +48,15 @@ public static class OfflineRecord
 
             OfflineWrapper.Install(cliPath);
             Store.DeleteRequest(appId);
+            // what a cleanup falls back to when the journal can't be read
+            if (entry.Tested) Store.DeleteEntry(appId);
+            else Store.WriteEntry(appId, entry);
             Store.WriteRequest(new OfflineRequest(appId, game.Id, install, game.PrefixPath, cliPath, o.Clock.GetUtcNow()));
             var (ok, error) = GameLauncher.StartOfflineSession(game, o.CommandExists, o.ProcessStarter);
             if (!ok)
             {
                 Store.DeleteRequest(appId);
+                Store.DeleteEntry(appId);
                 return No($"Steam couldn't be asked to open the game: {error}");
             }
             return new(true, $"Asked Steam to open '{game.Name}' for an offline session.");
