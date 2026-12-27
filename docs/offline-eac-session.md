@@ -198,7 +198,7 @@ Decidido com o usuário em 27/12/2026. Substitui, para jogos com EasyAntiCheat, 
 
 **Objetivo.** Permitir `Offline Record` em qualquer jogo da Steam nativa com EasyAntiCheat cuja configuração indique o executável real. O recurso fica atrás de uma opção desligada por padrão. O catálogo de 5.2 continua sendo a lista de jogos **testados**.
 
-**Fato verificado (27/12/2026).** `EasyAntiCheat/settings.json` tem o campo `executable`, relativo à pasta que contém `EasyAntiCheat`. Nos três jogos do catálogo, ele leva exatamente ao executável da tabela 5.2: Elden Ring `Game/eldenring.exe`; Nightreign `Game/nightreign.exe` (pasta `easyanticheat` em minúsculas); LOTF `LOTF2\Binaries\Win64\LOTF2-Win64-Shipping.exe` (com `\`). O arquivo começa com BOM.
+**Fato verificado (27/12/2026).** `EasyAntiCheat/settings.json` tem o campo `executable`, relativo à pasta que contém `EasyAntiCheat`. Nos três jogos do catálogo, resolvido assim, ele leva exatamente ao executável da tabela 5.2. O campo traz `eldenring.exe` e `nightreign.exe`, relativos a `Game/` (no Nightreign a pasta é `easyanticheat`, em minúsculas). No LOTF traz `LOTF2\Binaries\Win64\LOTF2-Win64-Shipping.exe`, com `\` e relativo à raiz da instalação. O arquivo começa com BOM.
 
 **Riscos que justificam o modelo.** (1) Um jogo desconhecido pode abrir e conectar sem o EAC: kick ou ban. (2) O save pode mudar sem que se saiba onde fica. (3) Um jogo só online grava pouco. Não abrir sem o EAC não é um risco: o wrapper falha fechado (5.4) e a limpeza restaura a pasta.
 
@@ -219,7 +219,7 @@ Decidido com o usuário em 27/12/2026. Substitui, para jogos com EasyAntiCheat, 
 5. **Saves (não testados).** Antes de abrir, copiar de `drive_c/users/steamuser/` as pastas `AppData`, `Documents` e `Saved Games` que existirem, para `games/<appid>/save-backups/<data>/`, como `BackUpSaves` já faz.
    - **Excluir:** `AppData/Local/Temp`, `AppData/Local/Microsoft`, `AppData/LocalLow/Microsoft`, `AppData/Local/D3DSCache`, `AppData/Local/NVIDIA`, `AppData/Local/AMD`, pastas chamadas `Cache`, `GPUCache`, `ShaderCache` ou `CEF`, e links simbólicos (não seguir).
    - **Limite:** 2 GiB no total, medido antes de copiar. Acima disso, recusar com o tamanho e as três maiores pastas, sem abrir o jogo.
-   - Manter os 2 últimos backups, como hoje.
+   - Manter os 2 últimos backups. Os jogos do catálogo continuam com 5 (5.5), porque o backup deles é só a pasta de saves.
 6. **Wrapper.** Trocar o `case` fixo de AppIds (`@APPIDS@`) por: AppId só com dígitos, e existência de `<data>/offline/<appid>/`. Sem essa pasta, `exec "$@"` imediato, como hoje para AppIds fora da lista. O resto de 5.4 não muda. O script continua sem ler o estado como código.
 7. **UI.**
    - Testado: botão `Offline Record`, como hoje.
@@ -228,6 +228,8 @@ Decidido com o usuário em 27/12/2026. Substitui, para jogos com EasyAntiCheat, 
    - `Program.cs` troca `offline.appIds` por um campo por jogo: `offlineRecord: "tested" | "untested" | null`.
 8. **Demais usos do catálogo.** `ShaderCompilerCoordinator` (`offlineCapable`) e `CompiledCache` (trava de sessão) passam a usar o resolvedor ou o diário. A lista de uso de `offline-cleanup` e `offline-recover` mostra os testados mais os AppIds com pasta de estado (`KnownAppIds`). Uma sessão pendente de jogo não testado continua visível e limpável com a opção desligada.
 9. **Promoção.** Um jogo não testado que funcionar entra no catálogo à mão, como o Elden Ring, com o teste registrado em 5.2. Nada é promovido sozinho.
+**Caminhos com link simbólico (revisão de 27/12/2026).** O scan e o comando da Steam podem chegar à mesma biblioteca por caminhos diferentes. Em Debian e Ubuntu, `~/.steam/steam` é um link para `~/.steam/debian-installation`. Neste notebook, o scan grava `~/.steam/steam/steamapps/common/ELDEN RING`, e a Steam passa `~/.steam/debian-installation/steamapps/common/ELDEN RING/Game/start_protected_game.exe`. Na escolha do iniciador (item 4), comparar a pasta do jogo, os candidatos e o executável pelo caminho canônico (`AppPaths.GetCanonicalPath`), e devolver o iniciador como o comando da Steam o escreve.
+
 10. **Testes.** Resolver: com e sem BOM, `\` e `/`, pasta em minúsculas, dois `settings.json`, executável fora da instalação (`..`), inexistente ou sem `.exe`, opção desligada, Flatpak. Iniciador: zero, um ou dois candidatos, e o comando já sendo o exe. Saves: exclusões, link simbólico, limite. Limpeza com a opção desligada no meio e com diário ilegível usando `entry.json`. Wrapper: AppId sem pasta de estado sai sem efeito, e AppId não numérico também. Catálogo sem regressão.
 
 #### O que foi implementado (27/12/2026)

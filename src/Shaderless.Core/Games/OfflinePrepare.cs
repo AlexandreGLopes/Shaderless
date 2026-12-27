@@ -216,16 +216,19 @@ public static class OfflinePrepare
     }
 
     /// <summary>5.10, item 4: Steam's command runs the game through one launcher in the install folder, which is not the exe.</summary>
+    /// Paths are compared with links resolved: Steam's command and the scan can reach the same library by different paths
+    /// (Debian and Ubuntu: ~/.steam/steam is a link to ~/.steam/debian-installation). The launcher is returned as Steam's
+    /// command spells it, so the wrapper finds that exact argument.
     static string FindLauncher(string install, string exe, IReadOnlyList<string> commandExes)
     {
-        string full(string p) => Path.GetFullPath(p);
-        bool Same(string a, string b) => full(a).Equals(full(b), StringComparison.Ordinal) ||
-            (File.Exists(a) && File.Exists(b) && Shaderless.Core.AppPaths.GetCanonicalPath(a) == Shaderless.Core.AppPaths.GetCanonicalPath(b));
-        var inside = commandExes.Where(p => Path.IsPathRooted(p) && full(p).StartsWith(install + "/", StringComparison.Ordinal))
-            .Select(full).Distinct(StringComparer.Ordinal).ToList();
-        if (inside.Any(p => Same(p, exe))) throw new Refused("Steam's command already runs the game's exe, not a launcher");
+        static string Canonical(string p) => Shaderless.Core.AppPaths.GetCanonicalPath(p);
+        string root = Canonical(install), game = Canonical(exe);
+        var inside = commandExes
+            .Where(p => Path.IsPathRooted(p) && Canonical(p).StartsWith(root + "/", StringComparison.Ordinal))
+            .GroupBy(Canonical, StringComparer.Ordinal).Select(g => (Canonical: g.Key, AsGiven: Path.GetFullPath(g.First()))).ToList();
+        if (inside.Any(p => p.Canonical == game)) throw new Refused("Steam's command already runs the game's exe, not a launcher");
         if (inside.Count != 1) throw new Refused("the game doesn't start through a single launcher in its folder");
-        return inside[0];
+        return inside[0].AsGiven;
     }
 
     /// <summary>&lt;library&gt;/steamapps/common/&lt;folder&gt;, with that folder in the library's appmanifest.</summary>

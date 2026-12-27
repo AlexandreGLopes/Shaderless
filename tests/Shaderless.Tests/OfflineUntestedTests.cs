@@ -232,6 +232,35 @@ public class OfflineUntestedTests
         Assert.IsFalse(Directory.Exists(Path.Combine(RecorderManager.GameDir(AppId), "save-backups")));
     }
 
+    /// <summary>Debian and Ubuntu: the scan says ~/.steam/steam/..., Steam's command says ~/.steam/debian-installation/...</summary>
+    [TestMethod]
+    public void Launcher_is_found_when_steams_command_reaches_the_library_through_a_link()
+    {
+        string link = Path.Combine(_root, "steam-link");
+        Directory.CreateSymbolicLink(link, _root);
+        string viaLink = Path.Combine(link, Path.GetRelativePath(_root, Launcher));
+        string before = Tree();
+        Request();
+        var result = Prepare("/home/u/.steam/proton/proton.exe", viaLink);
+        Assert.AreEqual(OfflinePrepareStatus.Prepared, result.Status, string.Join("; ", result.Messages));
+        Assert.AreEqual(viaLink, result.Launcher, "the launcher is returned as Steam's command spells it");
+        Assert.AreEqual(OfflineCleanupStatus.Cleaned, Clean().Status);
+        Assert.AreEqual(before, Tree());
+    }
+
+    [TestMethod]
+    public void The_exe_reached_through_a_link_is_still_the_exe()
+    {
+        string link = Path.Combine(_root, "steam-link");
+        Directory.CreateSymbolicLink(link, _root);
+        string before = Tree();
+        Request();
+        var result = Prepare(Path.Combine(link, Path.GetRelativePath(_root, Path.Combine(_exeDir, "game.exe"))));
+        Assert.AreEqual(OfflinePrepareStatus.Failed, result.Status);
+        Assert.IsTrue(result.Messages.Any(m => m.Contains("already runs the game's exe", StringComparison.Ordinal)), string.Join("; ", result.Messages));
+        Assert.AreEqual(before, Tree());
+    }
+
     [TestMethod]
     public void The_same_launcher_given_twice_is_one_candidate()
     {
