@@ -13,14 +13,14 @@ Material de apoio: contexto do que foi feito, rascunhos da issue e das PRs, e im
 
 | | Desktop | Notebook |
 |---|---|---|
-| Modelo | [preencher] | Acer Nitro ANV15-51 |
-| CPU | [preencher] | Intel Core i7-13620H (16 threads) |
-| RAM | [preencher] | 32 GB |
-| GPU | AMD, RADV GFX1200 [preencher o nome da placa] | NVIDIA GeForce RTX 4050 Laptop + Intel UHD (híbrido, PRIME offload) |
+| Modelo | PC montado, placa-mãe ASRock A520M-HVS | Acer Nitro ANV15-51 |
+| CPU | AMD Ryzen 5 5500X3D (12 threads) | Intel Core i7-13620H (16 threads) |
+| RAM | 32 GB | 32 GB |
+| GPU | AMD Radeon RX 9060 XT 16 GB (PowerColor, RADV GFX1200) | NVIDIA GeForce RTX 4050 Laptop + Intel UHD (híbrido, PRIME offload) |
 | Driver | Mesa 25.2.8 (RADV) | NVIDIA 595.112.07; Intel com Mesa 25.2.8 |
-| Sistema | Zorin OS, GNOME Wayland | Zorin OS 18.2, GNOME 46 Wayland, kernel 7.0.0 |
-| WebKitGTK | 2.52 | 2.52.6 |
-| Steam / Proton | Steam nativa | Steam nativa, GE-Proton10-34 |
+| Sistema | Zorin OS 18.2, GNOME 46 Wayland, kernel 7.0.0 | Zorin OS 18.2, GNOME 46 Wayland, kernel 7.0.0 |
+| WebKitGTK | 2.52.6 | 2.52.6 |
+| Steam / Proton | Steam nativa, Proton 11.0 (LOTF) e GE-Proton10-34 (Nightreign) | Steam nativa, GE-Proton10-34 |
 | `Window backend` | `wayland,x11` | `x11 (NVIDIA GPU)` |
 
 ## Situação em 27/12/2026 (notebook)
@@ -69,7 +69,7 @@ A especificação completa, com as decisões, está em `docs/offline-eac-session
 ## Próximos passos
 
 1. **Notebook:** concluído em 27/12/2026 (ver acima). Faltam o LOTF com volume grande e o teste de minimizar a janela durante uma compilação na NVIDIA.
-2. Completar os campos `[desktop: …]` do `ISSUE.md` e a tabela de máquinas acima, e depois abrir a issue no projeto original.
+2. Abrir a issue (`ISSUE.md`) no projeto original. As especificações das duas máquinas já estão preenchidas.
 3. Conforme a resposta, criar um branch por PR a partir do `main` do autor (remoto `upstream`), só com aquela parte.
    - PR 1: o commit `5a5b44a` também tem a porcentagem e o terminal silencioso; levar só a parte da janela.
    - Não levar o commit `7f10253`, que aponta os endereços para o fork.

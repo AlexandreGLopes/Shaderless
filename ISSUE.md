@@ -1,4 +1,4 @@
-<!-- Draft for cyberps96/Shaderless. Post it before any PR. Fill in the [desktop] details first. -->
+<!-- Draft for cyberps96/Shaderless. Post it before any PR. -->
 # Title: AMD and NVIDIA test report (Steam) + changes I'd like to contribute
 
 Hi! Thanks for Shaderless. You asked for AMD testers, so here are my results from an AMD desktop and an NVIDIA laptop, plus some changes I made along the way.
@@ -7,14 +7,14 @@ Hi! Thanks for Shaderless. You asked for AMD testers, so here are my results fro
 
 | | Desktop | Laptop |
 |---|---|---|
-| Model | [desktop: model] | Acer Nitro ANV15-51 |
-| CPU | [desktop: CPU] | Intel Core i7-13620H (16 threads) |
-| RAM | [desktop: RAM] | 32 GB |
-| GPU | AMD, RADV GFX1200 [desktop: card name] | NVIDIA GeForce RTX 4050 Laptop (hybrid with Intel UHD, PRIME offload) |
+| Model | Custom build, ASRock A520M-HVS | Acer Nitro ANV15-51 |
+| CPU | AMD Ryzen 5 5500X3D (12 threads) | Intel Core i7-13620H (16 threads) |
+| RAM | 32 GB | 32 GB |
+| GPU | AMD Radeon RX 9060 XT 16 GB (RADV GFX1200) | NVIDIA GeForce RTX 4050 Laptop (hybrid with Intel UHD, PRIME offload) |
 | Driver | Mesa 25.2.8 (RADV) | NVIDIA 595.112.07 (Intel: Mesa 25.2.8) |
-| OS | Zorin OS, GNOME on Wayland | Zorin OS 18.2, GNOME 46 on Wayland, kernel 7.0.0 |
-| WebKitGTK | 2.52 | 2.52.6 |
-| Steam / Proton | native Steam | native Steam, GE-Proton10-34 |
+| OS | Zorin OS 18.2, GNOME 46 on Wayland, kernel 7.0.0 | Zorin OS 18.2, GNOME 46 on Wayland, kernel 7.0.0 |
+| WebKitGTK | 2.52.6 | 2.52.6 |
+| Steam / Proton | native Steam, Proton 11.0 (Lords of the Fallen) and GE-Proton10-34 (NIGHTREIGN) | native Steam, GE-Proton10-34 |
 
 ## AMD results (desktop)
 
