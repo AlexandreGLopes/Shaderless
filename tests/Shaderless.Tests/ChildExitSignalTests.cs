@@ -17,7 +17,7 @@ public class ChildExitSignalTests
         ChildExitSignal.Capture();
         try
         {
-            signal(17, 0);   // SIGCHLD to SIG_DFL, what creating the WebKit window does
+            signal(17, 0);   // SIGCHLD to SIG_DFL, what Photino::Show can leave behind
             using var missed = Process.Start("true");
             using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(700));
             await Assert.ThrowsAsync<OperationCanceledException>(() => missed.WaitForExitAsync(timeout.Token));

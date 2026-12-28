@@ -3,9 +3,10 @@ using System.Runtime.InteropServices;
 namespace Shaderless.App;
 
 /// <summary>
-/// Creating the GTK/WebKit window resets SIGCHLD to its default. If .NET had already installed its handler (it does so
-/// with the first process it starts), it never learns again that a child exited and every WaitForExitAsync hangs:
-/// the scan never ends. Capture before the window is created, Restore right after.
+/// Photino::Show saves the SIGCHLD handler, creates the WebKit window and restores what it saved. If .NET installs its
+/// own handler in between (it does so with the first process it starts), it gets lost: .NET never learns again that a
+/// child exited, every WaitForExitAsync hangs and the scan never ends. Capture installs the handler before the window
+/// is created, Restore puts it back right after.
 /// </summary>
 public static class ChildExitSignal
 {
