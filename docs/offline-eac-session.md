@@ -369,7 +369,7 @@ Registrar os resultados nesta seção, com data, antes da Fase 1.
 3. **Formato por driver.** Separar o que é da Mesa em `CompiledCache.cs` (pastas `mesa_shader_cache_sf`, `FozDb`) atrás de uma interface pequena, com operações de listar pastas de driver, comparar, adicionar, substituir e conferir. Uma implementação para Fossilize (Mesa) e outra para NVDC (NVIDIA). `CompiledCache.Applies(game, driver)` passa a valer para Mesa ou NVIDIA proprietária. Backup, `Undo`, `Recover`, travas e UI ficam iguais para os dois.
 4. **Comparar.** Por pasta-folha de `GLCache` (`<chave A>/<chave B>`), ler as chaves de todos os `.toc` dos dois lados, tanto os de escrita quanto os somente leitura, ignorando `_NVDICT_`. Contar: novos, em comum e só no jogo. Somente leitura. Pasta-folha que só existe de um lado: tudo nela conta como novo ou como só do jogo.
 5. **Adicionar (recomendado).** Para cada pasta-folha com chaves novas, gravar uma `shaderless_partN` nova (N = maior existente + 1) só com os registros novos, copiados sem alteração, com deslocamentos recalculados, cabeçalho do jogo e, primeiro, o registro `_NVDICT_` do compilado (o dicionário vale por arquivo, sessão 2). Cada `.bin` fica abaixo do limite de parte. Nunca altera os arquivos que já existem.
-   - Recusar se o cabeçalho do compilado diferir do cache do jogo (Fase 0, item 1). A mensagem sugere `Replace`. Dicionário diferente não é motivo de recusa (sessão 2).
+   - Recusar se o cabeçalho do compilado diferir do cache do jogo (Fase 0, item 1). A mensagem sugere `Replace`. Dicionário diferente não é motivo de recusa (sessão 2). **Revisto em 6.9:** com cache do jogo de outro dicionário, o hook ignora a parte nova e depois a apaga.
    - Partes novas só são lidas com o hook (sessão 2). Com o hook ausente ou desatualizado no Proton do jogo, reinstalá-lo antes (`EnsureProtonLocalShaderCacheSetting`, o mesmo caminho de hoje) ou recusar, explicando o motivo.
 6. **Substituir.** Nas pastas-folha compiladas, trocar todos os pares `.bin`/`.toc` do jogo, exceto `steam_shader_cache` (da Steam), pelos compilados. As outras pastas-folha ficam como estão. Pedir confirmação informando quantas chaves o jogo perderia.
 7. **Desfazer, segurança da escrita e volume.** Os mesmos de 6.2, itens 7, 8 e 11, trocando "dados antes do índice" por "`.bin` antes do `.toc`". Recusar também com `steamapp_shader_cache*` aberto por algum processo e com o hook do Proton rodando.
@@ -405,6 +405,92 @@ No notebook: compilar o Nightreign (`Recorded Only`), conferir que o cache do jo
 - **Undo:** depois de fechar o jogo, o cache voltou aos hashes de antes da compilação.
 - **Revisão:** `Add` sobre cópias reais (um subconjunto de 1.000 chaves do jogo e o compilado de outro dicionário) gerou uma parte com as 4.034 chaves que faltavam, com registros idênticos byte a byte e o `_NVDICT_` do compilado. Repetir `Add` não fez nada, e `Undo` devolveu os originais.
 - **Falta:** o LOTF com volume maior.
+
+### 6.9 Hook do Proton na NVIDIA: pasta certa e nada apagado
+
+**Origem.** A issue #11 do projeto original relata que o hook (`user_settings.py`, gerado por `BuildProtonUserSettingsScript`) escolhe a pasta-folha do `GLCache` com o `.bin` mais novo, e que a Steam pode deixar mais nova uma pasta pequena, sem as partes do Shaderless. Ao ler o código em 28/12/2026 apareceram mais dois problemas, com dicionários.
+
+**Reproduzido em 28/12/2026.** As funções do hook do `main` (`68cc4f2`), executadas em Python com pares NVDC sintéticos. Não foi testado com o driver.
+
+| # | Situação | Resultado hoje |
+|---|---|---|
+| A | Pasta com `merged` e `shaderless_part1`; outra pasta-folha, pequena e mais nova | `shaderless_part1` some do `READ_ONLY_APP_NAME`. Não é lida |
+| B | `merged` com um dicionário e `shaderless_part1` com outro | A parte fica fora do `READ_ONLY_APP_NAME`. Não é lida |
+| C | Igual a B, na abertura seguinte a uma sessão em que o jogo gravou algo | O hook **apaga** a `shaderless_part1` |
+| D | Só `shaderless_part1`; o jogo gravou 28 entradas com dicionário próprio | O hook **apaga as 28 entradas do jogo** a cada abertura |
+
+**Correção de 6.8.** O item 5 da Fase 1 diz que dicionário diferente não impede o `Add`. A sessão 2 só provou que o driver lê **uma** parte cujo dicionário difere do arquivo de escrita, sem `merged` presente. Com `merged` de outro dicionário, o hook ignora a parte e depois a apaga (B e C). O teste manual do Nightreign não mostrou isso porque o cache do jogo foi o doador, e os dicionários eram iguais. Quem compila **antes** de o jogo ter cache cai em D ou em B.
+
+**Objetivo.** Toda parte aplicada é lida, qualquer que seja a pasta mais nova, e o hook nunca apaga cache válido.
+
+**Ordem.** Parte 1: itens 1 a 5, num commit, sem esperar teste no notebook. Depois a Fase 0. A Parte 2 depende do resultado dela.
+
+#### Parte 1: implementação
+
+1. **Todas as pastas-folha (caso A).** Trocar a escolha por data pela união. Em `_build_ro_names`, percorrer todas as pastas-folha da raiz ativa que tenham algum par válido (`.bin` maior que 64 bytes, com `.toc`). Se a raiz ativa não tiver nenhuma, usar a primeira raiz de `gl_roots` que tenha, como hoje.
+   - Os nomes de todas as pastas entram na lista, sem repetição. Os bytes de cada grupo (`shaderless_g<tag>` ou sem tag) são somados entre as pastas; a ordem dos grupos, das partes, dos `extra` e do `steam_shader_cache` continua a de hoje.
+   - Um nome sem arquivo numa das pastas não atrapalha: na sessão 2 (6.8), `steamapp_merged_shader_cache` estava na lista sem existir, e a `part1` foi lida.
+   - Preferir a pasta que tem `shaderless_*`, como sugere a #11, não basta: duas pastas podem ter partes.
+2. **Dicionário por pasta.** O filtro atual continua, calculado em cada pasta-folha separadamente. O dicionário ativo de uma pasta é o do primeiro nome da lista ordenada que existe nela. Um nome só sai da lista se conflitar em **todas** as pastas em que existe com dicionário conhecido.
+3. **Não apagar por dicionário (casos C e D).** Em `_merge_nv_runtime_buckets`:
+   - parte (`shaderless_*`) ou `merged` com dicionário diferente do `target_dict`: não apagar, não usar como destino e não contar as chaves dela;
+   - `steamapp_shader_cache*` com dicionário diferente: não apagar nem juntar; deixar onde está, com o mesmo nome, para o driver continuar usando;
+   - `_ensure_slot` também não pode gravar numa parte de outro dicionário: hoje ele só confere o cabeçalho e o tamanho, e contava com a parte já ter sido apagada. Pular para o próximo número;
+   - custo aceito: a limpeza era proposital no projeto original, para tirar sobras de um cache antigo. Sem ela, sobras ocupam disco até o `Clear Cache` ou um `Replace`. É melhor que apagar cache válido;
+   - continuam iguais: a remoção de pares inválidos (64 bytes ou menos, ou sem `.toc`), a de `steam_shader_cache` que é o mesmo arquivo do `merged`, e a dos `steamapp_shader_cache*` já juntados. Estes últimos só podem ser apagados depois de as partes de destino serem fechadas sem erro.
+4. **`Add` só do que será lido (caso B).** Até a Parte 2, `NvdcFormat` recusa `Add` numa pasta-folha em que o dicionário de alguma parte nova difira do dicionário ativo do cache do jogo, calculado como no item 2. Mensagem, em inglês: o cache compilado usa outro dicionário, e o driver não o leria junto com o do jogo; compilar de novo, agora que o jogo tem cache, e então adicionar. O doador (6.8, item 2) faz a nova compilação sair com o dicionário do jogo. Pasta-folha sem cache do jogo aceita `Add` normalmente. `Replace` não muda.
+   - Se houver recusa em alguma pasta-folha, nada é aplicado em nenhuma.
+5. **C# igual ao Python.** `BuildNvidiaReadOnlyAppNames` segue os itens 1 e 2, porque o compilador usa a mesma lista. `FindNewestNvidiaLeafDirectory` sai se ficar sem uso. Mudar a versão do hook em `ShaderCacheHookTag`, para que os Protons instalados sejam atualizados na abertura do app.
+
+#### Testes da Parte 1
+
+Com pares NVDC sintéticos e o `user_settings.py` gerado, executado por `python3`, como em `Part1SafetyTests.cs`. Python e C# devem dar a mesma lista em cada caso de lista.
+- A, com a pasta pequena mais nova e com ela mais velha: `shaderless_part1` presente nos dois.
+- Partes em duas pastas-folha: todos os nomes, sem repetição.
+- Mesmo nome compatível numa pasta e em conflito na outra: fica na lista.
+- B: a parte fica fora da lista e continua no disco.
+- C e D: depois do hook, todos os arquivos de outro dicionário continuam iguais, byte a byte, e o que é compatível é juntado como hoje.
+- Entrada nova do jogo com `part1` de outro dicionário: nada é gravado na `part1`.
+- Duas execuções seguidas do hook: a segunda não muda nada.
+- `Add` recusado no caso B sem alterar arquivos, e aceito em pasta sem cache do jogo.
+- Uma instalação com o hook de versão anterior é atualizada.
+- O teste do Lutris em `Part1SafetyTests.cs` (cerca das linhas 2696 a 2760) exige hoje que a `shaderless_part5` e o `steamapp_shader_cache0`, de outro dicionário, sejam apagados. Mudar para exigir que os dois fiquem. As outras verificações dele continuam, inclusive a de que a chave incompatível não entra no `merged`.
+
+Critério: nenhuma falha além das 2 já conhecidas.
+
+#### Fase 0: dois dicionários ao mesmo tempo (notebook)
+
+Pergunta: o driver lê duas partes somente leitura com dicionários diferentes na mesma pasta-folha? O filtro do hook supõe que não. Isso nunca foi medido.
+
+Usar o Nightreign e os backups de 6.8: `phase0-2026-12-27-game-session1` (dicionário `0x04bb99e8`, 5.035 entradas) e `phase0-2026-12-27-compiled` (`0x644bdad7`, 5.008 entradas). Antes, conferir que o driver ainda é o 595.112.07; com outro driver, refazer os dois caches. Copiar o cache atual do jogo para fora e devolvê-lo no fim, conferido por hash.
+
+1. Montar a pasta-folha com `merged` = 1.000 entradas do cache do jogo e `shaderless_part1` = as cerca de 4.000 restantes, tiradas do compilado.
+2. Usar no Proton uma cópia do hook sem o filtro de dicionário. Manter o Shaderless fechado, porque ele reinstala o hook ao abrir. Conferir no `environ` do jogo que os dois nomes estão na lista, nesta ordem.
+3. Jogar cerca de 5 min nos mesmos lugares das sessões 1 e 2 e contar as entradas novas gravadas.
+4. Restaurar a montagem do passo 1 e repetir com a `part1` antes do `merged` na lista.
+
+| Entradas novas | Leitura |
+|---|---|
+| Cerca de 28 | As duas partes foram lidas |
+| Cerca de 4.000 | Só o `merged` foi lido |
+| Cerca de 1.000 | Só a `part1` foi lida |
+| Cerca de 5.000 | Nenhuma foi lida |
+
+Registrar o resultado aqui, com data, antes da Parte 2. Um valor longe desses quatro: parar e devolver a dúvida.
+
+#### Parte 2: conforme a Fase 0
+
+- **As duas são lidas, nas duas ordens:** tirar o filtro de dicionário (Python e C#) e a recusa do item 4. No hook, os `steamapp_shader_cache*` de outro dicionário passam a ser juntados numa parte do mesmo dicionário, ou numa nova, com o `_NVDICT_` deles primeiro.
+- **Qualquer outro resultado:** o filtro e a recusa ficam. Corrigir o texto do item 5 de 6.8.
+
+#### Fora do escopo
+
+- `PackNvidiaGlCacheDirectory`, que também separa por dicionário nos fluxos de Flatpak, Heroic e Lutris. O hook é o mesmo para todos, então os itens 1 a 3 valem para eles também.
+- Converter cargas de um dicionário para outro.
+
+#### Teste manual
+
+No notebook, depois da Parte 1: com o `Add` feito no Nightreign, criar à mão uma segunda pasta-folha com uma cópia pequena de um par válido e data mais nova. Abrir pela Steam e conferir que `shaderless_part1` está no `READ_ONLY_APP_NAME` e aberta pelo jogo. Fechar, abrir de novo, conferir que ela continua no disco e apagar a pasta criada.
 
 ## 7. Testes
 
@@ -450,6 +536,7 @@ Só abrir online depois de 1 a 4 passarem.
    - Nightreign, 26/12/2026: concluído. 5 min de jogo; a limpeza terminou cerca de 3 s depois de o jogo fechar.
 5. Fase 4.
    - 6.8 (cache separado na NVIDIA): especificada em 27/12/2026. Fase 0 concluída no mesmo dia (sessões 1 e 2); falta só o teste sem o hook, que não bloqueia. Fase 1: código e testes concluídos em 27/12/2026 (item 1 num commit próprio, itens 2 a 10 em outro). Teste manual com o Nightreign concluído em 27/12/2026 (seção 6.8, 'Teste manual'). Falta o LOTF com volume maior.
+   - 6.9 (hook do Proton na NVIDIA): especificada em 28/12/2026. Implementar a Parte 1 num commit próprio; a Fase 0 e o teste manual são no notebook; a Parte 2 depende da Fase 0.
    - 5.10 (Offline Record em jogos com EAC não testados): especificada em 27/12/2026. Implementar num commit próprio, depois do que já está no `main`. Teste manual: um jogo com EAC fora do catálogo instalado no notebook ou no desktop.
 
 Uma fase por commit, sem `Co-Authored-By` e sem aspas duplas na mensagem. Manter mínimas as mudanças em `upstream/`. Parar e devolver a dúvida se algum fato da seção 2 não se confirmar ou se for preciso instalar arquivos na pasta do jogo por outro caminho que não o wrapper.
