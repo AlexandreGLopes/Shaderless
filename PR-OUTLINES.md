@@ -48,3 +48,13 @@ Each PR states the machine it was tested on (table in `ISSUE.md`).
 - **Stronger confirmation:** ban risk if the game connects, a suggestion to put Steam in offline mode, the game may not start, and the backup size.
 - **Found in review:** on Debian and Ubuntu, `~/.steam/steam` is a link to `~/.steam/debian-installation`. The scan used one path and Steam's command the other, so the launcher was never found. Paths are now compared with links resolved, with tests.
 - **Tested:** unit tests only (resolver, launcher, saves, cleanup with the option turned off, the real wrapper with a fake CLI). Not yet tried with a real game outside the catalog.
+
+## PR 8: Keep .NET's SIGCHLD handler when the window is created (item 7 in the issue)
+- Commit `fc7259c` in the fork, plus the later comment fix in the same file. Small and independent: it can go at any point.
+- **Problem:** `Photino::Show` saves the SIGCHLD handler, creates the WebKit window and restores what it saved (seen with `strace -k`). If .NET installs its handler in between, about 50 ms, it gets lost: `WaitForExitAsync` never returns, `vulkaninfo` stays as a zombie and the game list never loads.
+- **Change:** install .NET's handler before the window is created and restore it right after (`ChildExitSignal`), with a test.
+- **Measured on the AMD desktop, self-contained package unless noted:**
+  - unmodified v0.3.0-beta: 0 hangs in 40 launches (8 of them framework-dependent, 24 limited to one or two CPUs);
+  - v0.3.0-beta with only a 60 to 85 ms delay before the startup detection: 10 hangs in 12;
+  - the fork with the fix and the same delay: 0 in 12.
+- The fork hung on its own, without a delay, before the fix. Say that the original was only seen hanging with the delay.

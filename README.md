@@ -74,6 +74,7 @@ A especificação completa, com as decisões, está em `docs/offline-eac-session
    - PR 1: o commit `5a5b44a` também tem a porcentagem e o terminal silencioso; levar só a parte da janela.
    - Não levar o commit `7f10253`, que aponta os endereços para o fork.
    - PR 4 (NVIDIA): commits `2704197` e `643fd99`. Depende da PR 3, exceto o `2704197`, que pode ir sozinho.
+   - PR 8 (trava do scan ao abrir): commit `fc7259c` e o ajuste de comentário que veio depois. Pequena e independente das outras.
    - O `575907c` (`run-gui.sh` com a CLI) só importa junto com o Offline Record, que é o único que usa a CLI.
    - PR 6 (Offline Record): primeiro só o catálogo. O modo para jogos não testados (`8f7eb3c` e `7a865b9`) vai numa PR à parte, só se o autor aceitar a primeira.
 

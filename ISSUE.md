@@ -39,6 +39,7 @@ ELDEN RING (1245620): offline recording works the same way as NIGHTREIGN (2,754 
 2. **NIGHTREIGN fails with "Unsupported game archive".** Its file names differ in case from the expected ones, and its archives need the native Oodle library, which was only loaded on Windows.
 3. **On AMD, the compiled cache can go to the wrong Steam library.** My games are on a second drive, and the cache was written under `~/.local/share/Steam`, where the game doesn't read it.
 4. **On NVIDIA, the first compile of a game deletes the cache the game built, with no backup.** With no `shaderless_runtime.stamp` yet, `PrepareDriverCachesForWarmer` treats the runtime as changed and deletes the GLCache `.bin`/`.toc` files and the vkd3d cache. On NIGHTREIGN the card went from 311.8 MB to 42.78 MB, and everything the game had compiled outside the recording was lost.
+5. **The library scan can hang at startup (race).** `Photino::Show` saves the SIGCHLD handler, creates the WebKit window and restores what it saved. If .NET installs its own handler in between (it does so with the first process it starts, here `vulkaninfo`), it gets lost, `WaitForExitAsync` never returns and the game list never loads. I didn't hit it in 40 launches of the unmodified v0.3.0-beta, but delaying the startup detection by 60–85 ms made it hang in 10 of 12. My fork, which has the same startup scan, hung on its own until I fixed it.
 
 ![NIGHTREIGN failing in v0.3.0-beta](https://raw.githubusercontent.com/AlexandreGLopes/Shaderless/pr-material/images/01-before-nightreign-fails.png)
 
@@ -54,6 +55,7 @@ Everything is in [my fork](https://github.com/AlexandreGLopes/Shaderless). I can
 4. NVIDIA: the same separate folder and compare / add / replace / undo, and a backup instead of a delete when a compile resets the game's cache
 5. Stop button, a confirmation for very large compiles, tooltips
 6. Optional: offline recording for three EasyAntiCheat games (Lords of the Fallen, ELDEN RING, ELDEN RING NIGHTREIGN). It carries a **ban risk**, so I understand if you don't want it. A follow-up could allow it, behind an option that is off by default, for any game whose `EasyAntiCheat/settings.json` names its exe.
+7. Startup scan hang: keep .NET's SIGCHLD handler when the window is created. Small and independent of the others, so it can go in at any point.
 
 ![Compiled, not applied: compare, Add to Game and Replace on NVIDIA](https://raw.githubusercontent.com/AlexandreGLopes/Shaderless/pr-material/images/09-nvidia-compiled-not-applied-and-elden-ring.png)
 
