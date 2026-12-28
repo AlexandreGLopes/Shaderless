@@ -29,7 +29,7 @@ internal sealed class NvdcFormat : ICacheFormat
 
     sealed record Part(int Number, uint DictId, byte[] Header, byte[] DictRecord, byte[] DictToc, List<(Pair Source, Entry Entry)> Records, long Bytes);
 
-    sealed record Plan(List<Pair> Compiled, List<Pair> Game, List<(Pair Source, Entry Entry)> New, long Lost);
+    sealed record Plan(List<Pair> Compiled, List<Pair> Game, List<(Pair Source, Entry Entry)> New, long Lost, uint GameDictId);
 
     static string Gl(string root) => Path.Combine(root, "nvidiav1", "GLCache");
 
@@ -77,6 +77,7 @@ internal sealed class NvdcFormat : ICacheFormat
     public List<FolderDiff> Diff(string source, string gameCache, CacheApplyOptions options)
     {
         var result = new List<FolderDiff>();
+        var activeDictIds = ProtonRunner.BuildNvidiaReadOnlyList(Gl(gameCache)).ActiveDictIds;
         foreach (var leaf in Leaves(Gl(source)))
         {
             string from = Path.Combine(Gl(source), leaf), to = Path.Combine(Gl(gameCache), leaf);
@@ -93,7 +94,7 @@ internal sealed class NvdcFormat : ICacheFormat
             long common = unique.Count - add.Count, only = have.Count - common;
             var keep = Keys(game.Where(p => p.IsSteam));   // Replace leaves Steam's file alone
             long lost = have.Count(k => !seen.Contains(k) && !keep.Contains(k));
-            result.Add(new(this, leaf, from, to, add.Count, common, only, lost, new Plan(compiled, game, add, lost)));
+            result.Add(new(this, leaf, from, to, add.Count, common, only, lost, new Plan(compiled, game, add, lost, activeDictIds.GetValueOrDefault(Path.GetFullPath(to)))));
         }
         return result;
     }
@@ -126,8 +127,13 @@ internal sealed class NvdcFormat : ICacheFormat
             if (GameHeader(plan.Game) is { } game && !game.AsSpan().SequenceEqual(compiledHeader))
                 return $"The compiled cache has a different header than the game's in {d.TargetDir} (another driver, GPU or executable). Use Replace instead";
             foreach (var source in plan.New.Select(n => n.Source).Distinct())
-                if (!ProtonRunner.TryExtractNvidiaDictRecord(source.Bin, source.Toc, out _, out _, out _, out _))
+            {
+                if (!ProtonRunner.TryExtractNvidiaDictRecord(source.Bin, source.Toc, out uint dictId, out _, out _, out _))
                     return $"{source.Bin} has no dictionary record, so its entries can't be read from a new file";
+                if (plan.GameDictId != 0 && dictId != plan.GameDictId)
+                    return $"The compiled cache uses another dictionary than the game's in {d.TargetDir}, and the driver wouldn't read it " +
+                        "together with the game's. Compile again, now that the game has a cache, and then Add";
+            }
         }
         else
         {

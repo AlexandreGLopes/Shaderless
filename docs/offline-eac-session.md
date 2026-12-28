@@ -423,7 +423,7 @@ No notebook: compilar o Nightreign (`Recorded Only`), conferir que o cache do jo
 
 **Objetivo.** Toda parte aplicada é lida, qualquer que seja a pasta mais nova, e o hook nunca apaga cache válido.
 
-**Ordem.** Parte 1: itens 1 a 5, num commit, sem esperar teste no notebook. Depois a Fase 0. A Parte 2 depende do resultado dela.
+**Ordem.** Parte 1: itens 1 a 10, num commit, sem esperar teste no notebook. Depois a Fase 0. A Parte 2 depende do resultado dela.
 
 #### Parte 1: implementação
 
@@ -458,6 +458,66 @@ Com pares NVDC sintéticos e o `user_settings.py` gerado, executado por `python3
 
 Critério: nenhuma falha além das 2 já conhecidas.
 
+#### Parte 1: o que foi implementado (28/12/2026)
+
+- **Itens 1 e 2.** `_leaf_dirs` e `_build_ro_names` no hook; `FindNvidiaLeafDirectories` e `BuildNvidiaReadOnlyList` no C#, que também devolve o dicionário ativo de cada pasta-folha.
+- **Item 3.** `_merge_nv_runtime_buckets` não apaga por dicionário, `_ensure_slot` pula parte de outro dicionário e os `steamapp_shader_cache*` juntados só são apagados depois de fechar o destino.
+- **Item 4.** `NvdcFormat.Check` recusa o `Add`.
+- **Item 5.** Hook `v9` (um `v8` sem o item 7 chegou a ser gravado pela suíte nos Protons do desktop); `FindNewestNvidiaLeafDirectory` saiu.
+- **Testes.** `NvdcHookTests.cs`. Mudaram o teste do Lutris e, em `NvdcCacheTests.cs`, os que aceitavam `Add` com outro dicionário. Falham só as 2 já conhecidas.
+- **Item 6.** `GetGameCacheDictionaryMismatchReason` nas três cadeias; `CaptureNvidiaDictionarySeedsApart` e `ApplyNvidiaDictionarySeedsApart`. Pasta-folha do jogo sem dicionário ativo (só `steamapp_shader_cache*`): a semente sai desses arquivos, como antes.
+- **Item 7.** No hook, só entra em `joined` o que foi copiado.
+- **Item 8.** No hook, o `hdr` vem dos arquivos de destino e, só na falta deles, do maior `steamapp_shader_cache*`. Resolve o teste do item 7.
+- **Item 9.** `FindNvidiaDictRecord`, usado pela semente e pelo motivo de recompilação.
+- **Item 10.** `statusTitle` em `UiAssets.cs`, sem teste automatizado.
+- **Versão.** Hook `v10`.
+
+#### Parte 1: revisão (28/12/2026)
+
+Os itens 1 a 5 seguem a especificação. A revisão achou um buraco nela: a recusa do item 4 manda compilar de novo, mas isso não troca o dicionário. Confirmado com testes sintéticos:
+- `CaptureNvidiaDictionarySeed` recebe também a pasta compilada e escolhe o dicionário com mais bytes, que costuma ser o do compilado antigo. Vale até numa compilação do zero.
+- Na compilação incremental, `ApplyNvidiaDictionarySeed` não faz nada, porque o compilado já tem dicionário.
+- A semente vai só para a pasta-folha mais nova (o critério do caso A) e pode ser a do `steam_shader_cache`, que não é o dicionário ativo do item 2.
+
+Sem os itens abaixo, a única saída do usuário é `Clear Cache` e compilar, e nem sempre basta. Eles entram no mesmo commit da Parte 1.
+
+6. **Compilar de novo resolve a recusa.** Só para a compilação em separado (`compiledApart`); os outros fluxos ficam como estão.
+   - **Quando recomeçar:** se alguma pasta-folha do compilado tiver entradas com dicionário diferente do ativo do cache do jogo na mesma pasta (`BuildNvidiaReadOnlyList(...).ActiveDictIds`), isso é um motivo de recompilação, na mesma cadeia de `GetRuntimeCacheStampMismatchReason`: `ShaderCompilerCoordinator` (cerca da linha 181) e `GameManager` (cerca das linhas 292 e 315). A compilação passa a ser completa e parte da pasta compilada limpa. O cache do jogo não é tocado. Texto do motivo: `game cache dictionary changed`. Incluir também na lista de `StaleReason` que o `ShaderCompilerCoordinator` reconhece logo acima, porque ela compara textos exatos.
+   - **De onde vem a semente:** uma por pasta-folha do cache do jogo, com o dicionário ativo dela, tirado do primeiro arquivo da lista que tenha esse registro `_NVDICT_`. O compilado antigo só serve de doador nas pastas-folha que o jogo não tem.
+   - **Onde gravar:** só em pasta-folha do compilado sem nenhum par válido, para nunca sobrescrever entradas. Uma pasta-folha que fique só com o dicionário já é ignorada por `Diff`, então `Replace` não apaga o cache do jogo por causa dela (testado).
+7. **Cabeçalho diferente também não apaga.** Em `_merge_nv_runtime_buckets`, um `steamapp_shader_cache*` válido com cabeçalho diferente de `hdr` fica onde está. Hoje ele entra em `joined` sem ter sido copiado e é apagado.
+
+**Decisões sobre as dúvidas da implementação**
+- **Jogo só com `steamapp_shader_cache*`:** aceitar o `Add`, como está. É a situação medida na sessão 2 de 6.8: o driver leu a parte, e as entradas do jogo ficam no arquivo dele.
+- **Compilado com dois dicionários, em pasta sem cache do jogo:** aceitar, como está. Nada é apagado, e só um grupo é lido até a Parte 2.
+
+**Testes dos itens 6 e 7**
+- Jogo `0x22` e compilado maior e mais novo `0x33`: há motivo de recompilação, e a semente é `0x22`. Com dicionários iguais, ou sem cache do jogo naquela pasta, não há motivo.
+- Duas pastas-folha no jogo, a pequena mais nova: cada uma recebe a própria semente.
+- `steam_shader_cache` maior que o `merged`, com outro dicionário: a semente é a do `merged`.
+- Semente em pasta-folha com par válido: nada muda no disco.
+- Ciclo completo: `Add` recusado, pasta compilada recomeçada com a semente, entradas novas com ela, `Add` aceito, e o hook lista a parte.
+- `Replace` com uma pasta-folha compilada só com o dicionário: o cache do jogo nela fica igual.
+- `steamapp_shader_cache*` com outro cabeçalho: igual, byte a byte, depois de duas execuções do hook.
+
+#### Parte 1: segunda revisão (28/12/2026)
+
+Itens 6 e 7 conferidos. Três ajustes a mais, no mesmo commit, também já feitos e conferidos:
+
+8. **Cabeçalho de referência do hook.** Em `_merge_nv_runtime_buckets`, `hdr` passa a ser o do primeiro arquivo de destino que exista como par válido, na ordem em que o hook os usa: `merged` e depois `shaderless_partN`, ou as partes do jogo quando há `game_tag`. Só na falta deles vale o do maior `steamapp_shader_cache*`, como hoje. O `steam_shader_cache` não conta, porque não é destino.
+   - É a mesma regra do dicionário: o que já existe é a referência, e o que difere fica onde está. Evita também que arquivos de dois cabeçalhos troquem de referência a cada abertura.
+   - Custo aceito: se o driver mudar e continuar na mesma pasta-folha, as entradas novas ficam no arquivo de escrita do jogo, sem serem juntadas. Um arquivo novo tende a ter dicionário próprio, e aí o item 3 já não o juntaria.
+9. **Sem recompilação sem fim.** `GetGameCacheDictionaryMismatchReason` só dá motivo se o registro `_NVDICT_` do dicionário ativo puder ser extraído de algum arquivo da lista naquela pasta-folha. Sem ele não há semente, a compilação sairia de novo com outro dicionário, e o jogo ficaria desatualizado para sempre, com uma compilação completa a cada vez. Nesse caso o `Add` continua recusando.
+10. **Explicar o motivo no cartão.** Em `UiAssets.cs` (cerca da linha 2135), dar a `game cache dictionary changed` uma `statusTitle`, como a de `launch options changed`: `The game's own NVIDIA cache uses a different compression dictionary than your last compile. Click Re-Compile to rebuild it so the driver can read both.` O texto do selo, `Stale (game cache dictionary changed)`, fica.
+
+**Testes dos itens 8 e 9**
+- `Hook_KeepsAWriteFile_WithAnotherHeader` passa como está.
+- `merged` com um cabeçalho e um único `steamapp_shader_cache*`, maior, com outro: nada muda em duas execuções.
+- Sem `merged` e sem partes: o maior `steamapp_shader_cache*` vira o `merged`, como hoje, e o de outro cabeçalho fica igual em duas execuções.
+- Cache do jogo com dicionário conhecido só pelos quadros zstd, sem registro `_NVDICT_`, e compilado com outro: sem motivo de recompilação, e `Add` recusado.
+
+**Decisão:** pasta do jogo que só tem `steamapp_shader_cache*` dá a semente a partir deles, como foi implementado.
+
 #### Fase 0: dois dicionários ao mesmo tempo (notebook)
 
 Pergunta: o driver lê duas partes somente leitura com dicionários diferentes na mesma pasta-folha? O filtro do hook supõe que não. Isso nunca foi medido.
@@ -487,6 +547,7 @@ Registrar o resultado aqui, com data, antes da Parte 2. Um valor longe desses qu
 
 - `PackNvidiaGlCacheDirectory`, que também separa por dicionário nos fluxos de Flatpak, Heroic e Lutris. O hook é o mesmo para todos, então os itens 1 a 3 valem para eles também.
 - Converter cargas de um dicionário para outro.
+- Parte que o hook cria quando as outras enchem (perto de 1,72 GiB): ela não recebe cópia do `_NVDICT_`, cuja chave já está no `merged`. Já era assim na v0.3.0; o efeito no driver não foi medido.
 
 #### Teste manual
 
@@ -536,7 +597,7 @@ Só abrir online depois de 1 a 4 passarem.
    - Nightreign, 26/12/2026: concluído. 5 min de jogo; a limpeza terminou cerca de 3 s depois de o jogo fechar.
 5. Fase 4.
    - 6.8 (cache separado na NVIDIA): especificada em 27/12/2026. Fase 0 concluída no mesmo dia (sessões 1 e 2); falta só o teste sem o hook, que não bloqueia. Fase 1: código e testes concluídos em 27/12/2026 (item 1 num commit próprio, itens 2 a 10 em outro). Teste manual com o Nightreign concluído em 27/12/2026 (seção 6.8, 'Teste manual'). Falta o LOTF com volume maior.
-   - 6.9 (hook do Proton na NVIDIA): especificada em 28/12/2026. Implementar a Parte 1 num commit próprio; a Fase 0 e o teste manual são no notebook; a Parte 2 depende da Fase 0.
+   - 6.9 (hook do Proton na NVIDIA): especificada em 28/12/2026. Parte 1 (itens 1 a 10) implementada e revisada em 28/12/2026, num commit próprio, sem teste com o driver; a Fase 0 e o teste manual são no notebook; a Parte 2 depende da Fase 0.
    - 5.10 (Offline Record em jogos com EAC não testados): especificada em 27/12/2026. Implementar num commit próprio, depois do que já está no `main`. Teste manual: um jogo com EAC fora do catálogo instalado no notebook ou no desktop.
 
 Uma fase por commit, sem `Co-Authored-By` e sem aspas duplas na mensagem. Manter mínimas as mudanças em `upstream/`. Parar e devolver a dúvida se algum fato da seção 2 não se confirmar ou se for preciso instalar arquivos na pasta do jogo por outro caminho que não o wrapper.

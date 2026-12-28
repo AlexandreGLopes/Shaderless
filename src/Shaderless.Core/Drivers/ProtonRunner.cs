@@ -1526,7 +1526,11 @@ public class ProtonRunner
         // Capture any existing NVIDIA Zstandard dictionary (_NVDICT_) and descriptor-promotion compiler mode before a full reset
         // deletes old cache files, so newly compiled shaders produce 100% matching (k0, k1) TOC keys and dictionary IDs.
         var nvidiaDonorRoots = GetNvidiaDictionaryDonorRoots(game, glCache, gameCompatData, compiledApart: compiledCachePath != null);
-        var nvidiaDictSeed = CaptureNvidiaDictionarySeed(nvidiaDonorRoots);
+        // compiled apart, each of the game's folders gives its own dictionary (6.9, item 6)
+        var nvidiaDictSeeds = compiledCachePath != null
+            ? CaptureNvidiaDictionarySeedsApart(Path.Combine(Shaderless.Core.Games.CompiledCache.GameCachePath(game), "nvidiav1", "GLCache"), nvidiaDonorRoots)
+            : null;
+        var nvidiaDictSeed = nvidiaDictSeeds == null ? CaptureNvidiaDictionarySeed(nvidiaDonorRoots) : null;
         bool disableNvidiaPromo = ShouldDisableNvidiaDescriptorPromotion(game, glCache, nvidiaDonorRoots, gameCompatData);
         string? explicitNvPromo = null;
         if (launcherEnv.TryGetValue("__GL_0x9e7d4a", out string? rawNvPromo) && !string.IsNullOrWhiteSpace(rawNvPromo))
@@ -1561,7 +1565,10 @@ public class ProtonRunner
 
         // If PrepareDriverCachesForWarmer reset glCache (or glCache is brand-new), seed the captured _NVDICT_ so
         // libnvidia-glcore.so compresses every newly compiled shader with the matching dictionary ID.
-        ApplyNvidiaDictionarySeed(glCache, nvidiaDictSeed);
+        if (nvidiaDictSeeds != null)
+            ApplyNvidiaDictionarySeedsApart(glCache, nvidiaDictSeeds);
+        else
+            ApplyNvidiaDictionarySeed(glCache, nvidiaDictSeed);
 
         // Copy warmer binary to match the game's executable name so VKD3D-Proton and drivers key the cache identically
         string targetExe = Path.Combine(workDir, exeName);
@@ -4418,7 +4425,104 @@ public class ProtonRunner
         return false;
     }
 
-    public static NvidiaDictSeed? CaptureNvidiaDictionarySeed(IEnumerable<string> glCacheRoots)
+    /// <summary>The seeds of a compile made apart (6.9, item 6): one per folder of the game's cache, with the dictionary the driver
+    /// goes by there. The other donors, the previous compile among them, only give one for a folder the game doesn't have.</summary>
+    internal static List<NvidiaDictSeed> CaptureNvidiaDictionarySeedsApart(string gameGlCache, IEnumerable<string> donorRoots)
+    {
+        var seeds = new List<NvidiaDictSeed>();
+        var gameLeaves = new HashSet<string>(StringComparer.Ordinal);
+        gameGlCache = Path.TrimEndingDirectorySeparator(Path.GetFullPath(gameGlCache));
+        try
+        {
+            var (names, activeDictIds) = BuildNvidiaReadOnlyList(gameGlCache);
+            foreach (var leaf in FindNvidiaLeafDirectories(gameGlCache))
+            {
+                string relative = Path.GetRelativePath(gameGlCache, leaf);
+                gameLeaves.Add(relative);
+                if (!activeDictIds.TryGetValue(leaf, out uint active))
+                {
+                    // nothing read-only has a dictionary there: the one of the game's write files, if any
+                    if (CaptureNvidiaDictionarySeed([gameGlCache], l => l == relative) is { } own) seeds.Add(own);
+                    continue;
+                }
+                if (FindNvidiaDictRecord(leaf, relative, names, active) is { } found) seeds.Add(found);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+
+        var others = donorRoots.Where(r => !string.Equals(r, gameGlCache, StringComparison.Ordinal));
+        if (CaptureNvidiaDictionarySeed(others, l => !gameLeaves.Contains(l)) is { } seed) seeds.Add(seed);
+        return seeds;
+    }
+
+    /// <summary>The <c>_NVDICT_</c> record of <paramref name="dictId"/> in the first file of the read-only list that has it.</summary>
+    private static NvidiaDictSeed? FindNvidiaDictRecord(string leafDir, string relativeLeafDir, string readOnlyNames, uint dictId)
+    {
+        foreach (var name in readOnlyNames.Split(';'))
+        {
+            string path = Path.Combine(leafDir, name);
+            if (TryExtractNvidiaDictRecord(path + ".bin", path + ".toc", out uint id, out var header, out var toc, out var record) && id == dictId)
+                return new(relativeLeafDir, id, header, toc, record);
+        }
+        return null;
+    }
+
+    /// <summary>Writes each seed only where the folder has no valid pair yet, so entries are never overwritten.</summary>
+    internal static void ApplyNvidiaDictionarySeedsApart(string glCache, IEnumerable<NvidiaDictSeed> seeds)
+    {
+        foreach (var seed in seeds)
+        {
+            try
+            {
+                string leafDir = Path.Combine(glCache, seed.RelativeLeafDir);
+                if (Directory.Exists(leafDir) && Directory.EnumerateFiles(leafDir, "*.bin")
+                        .Any(bin => new FileInfo(bin).Length > 64 && File.Exists(Path.ChangeExtension(bin, ".toc"))))
+                    continue;
+                WriteNvidiaDictionarySeed(leafDir, seed);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { CrashLogger.LogException(e, "NVIDIA dictionary seed"); }
+        }
+    }
+
+    /// <summary>Why a compile made apart has to start over: it holds entries the driver wouldn't read next to the game's (6.9,
+    /// item 6). Null when it doesn't, or when nothing was compiled apart.</summary>
+    public static string? GetGameCacheDictionaryMismatchReason(GameInfo game, string? compiledCachePath)
+    {
+        if (compiledCachePath == null) return null;
+        try
+        {
+            string gameGlCache = Path.GetFullPath(Path.Combine(Shaderless.Core.Games.CompiledCache.GameCachePath(game), "nvidiav1", "GLCache"));
+            var (names, activeDictIds) = BuildNvidiaReadOnlyList(gameGlCache);
+            foreach (var (leaf, active) in activeDictIds)
+            {
+                string relative = Path.GetRelativePath(gameGlCache, leaf);
+                string compiledLeaf = Path.Combine(compiledCachePath, "nvidiav1", "GLCache", relative);
+                // without the record there is no seed: compiling again would give another dictionary, every time
+                if (!Directory.Exists(compiledLeaf) || FindNvidiaDictRecord(leaf, relative, names, active) == null) continue;
+                foreach (var toc in Directory.EnumerateFiles(compiledLeaf, "*.toc"))
+                {
+                    string bin = Path.ChangeExtension(toc, ".bin");
+                    uint dictId = TryGetNvidiaCacheDictId(bin, toc);
+                    if (dictId != 0 && dictId != active && HasNvidiaShaderEntry(toc))
+                        return "game cache dictionary changed";
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return null;
+    }
+
+    /// <summary>Whether the index holds anything besides the dictionary record.</summary>
+    private static bool HasNvidiaShaderEntry(string tocPath)
+    {
+        byte[] toc = File.ReadAllBytes(tocPath);
+        for (int pos = 32; pos + 24 <= toc.Length; pos += 24)
+            if (!toc.AsSpan(pos + 8, 8).SequenceEqual("_NVDICT_"u8))
+                return true;
+        return false;
+    }
+
+    public static NvidiaDictSeed? CaptureNvidiaDictionarySeed(IEnumerable<string> glCacheRoots, Func<string, bool>? leafFilter = null)
     {
         try
         {
@@ -4439,6 +4543,7 @@ public class ProtonRunner
                     if (string.IsNullOrEmpty(dir)) continue;
                     string relLeaf = Path.GetRelativePath(root, dir);
                     if (string.IsNullOrEmpty(relLeaf) || relLeaf == ".") continue;
+                    if (leafFilter != null && !leafFilter(relLeaf)) continue;
 
                     DateTime mtime = binFi.LastWriteTimeUtc;
                     if (!leafCandidates.TryGetValue(relLeaf, out var entry))
@@ -4519,29 +4624,27 @@ public class ProtonRunner
                 }
             }
 
-            string leafDir = Path.Combine(glCache, seed.RelativeLeafDir);
-            Directory.CreateDirectory(leafDir);
-            string mergedBin = Path.Combine(leafDir, "steamapp_merged_shader_cache.bin");
-            string mergedToc = Path.Combine(leafDir, "steamapp_merged_shader_cache.toc");
-
-            using (var binFs = new FileStream(mergedBin, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                binFs.Write(seed.Header32, 0, 32);
-                binFs.Write(seed.BinRecord, 0, seed.BinRecord.Length);
-            }
-
-            using (var tocFs = new FileStream(mergedToc, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                tocFs.Write(seed.Header32, 0, 32);
-                tocFs.Write(seed.TocEntry24, 0, 24);
-            }
-
+            WriteNvidiaDictionarySeed(Path.Combine(glCache, seed.RelativeLeafDir), seed);
             return true;
         }
         catch
         {
             return false;
         }
+    }
+
+    private static void WriteNvidiaDictionarySeed(string leafDir, NvidiaDictSeed seed)
+    {
+        Directory.CreateDirectory(leafDir);
+        using (var binFs = new FileStream(Path.Combine(leafDir, "steamapp_merged_shader_cache.bin"), FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            binFs.Write(seed.Header32, 0, 32);
+            binFs.Write(seed.BinRecord, 0, seed.BinRecord.Length);
+        }
+
+        using var tocFs = new FileStream(Path.Combine(leafDir, "steamapp_merged_shader_cache.toc"), FileMode.Create, FileAccess.Write, FileShare.None);
+        tocFs.Write(seed.Header32, 0, 32);
+        tocFs.Write(seed.TocEntry24, 0, 24);
     }
 
     public static bool SeedNvidiaDictionaryForWarmer(string glCache, IEnumerable<string>? donorGlCacheRoots = null)
@@ -5083,42 +5186,36 @@ public class ProtonRunner
         catch { }
     }
 
-    private static string? FindNewestNvidiaLeafDirectory(string? glCacheRoot)
+    /// <summary>The <c>&lt;key A&gt;/&lt;key B&gt;</c> folders under a GLCache root that hold at least one valid pair.</summary>
+    private static List<string> FindNvidiaLeafDirectories(string? glCacheRoot)
     {
         if (string.IsNullOrWhiteSpace(glCacheRoot) || !Directory.Exists(glCacheRoot))
-            return null;
+            return [];
 
         try
         {
-            string? bestDir = null;
-            DateTime bestMtime = DateTime.MinValue;
-
-            foreach (var binFile in Directory.EnumerateFiles(glCacheRoot, "*.bin", SearchOption.AllDirectories))
-            {
-                var fi = new FileInfo(binFile);
-                if (fi.Length <= 64) continue;
-                string tocFile = Path.ChangeExtension(binFile, ".toc");
-                if (!File.Exists(tocFile)) continue;
-
-                string? dir = Path.GetDirectoryName(binFile);
-                if (string.IsNullOrEmpty(dir)) continue;
-
-                if (bestDir == null || fi.LastWriteTimeUtc > bestMtime)
-                {
-                    bestDir = dir;
-                    bestMtime = fi.LastWriteTimeUtc;
-                }
-            }
-
-            return bestDir;
+            return Directory.EnumerateFiles(glCacheRoot, "*.bin", SearchOption.AllDirectories)
+                .Where(bin => new FileInfo(bin).Length > 64 && File.Exists(Path.ChangeExtension(bin, ".toc")))
+                .Select(bin => Path.GetFullPath(Path.GetDirectoryName(bin)!))
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal)
+                .ToList();
         }
         catch
         {
-            return null;
+            return [];
         }
     }
 
     public static string BuildNvidiaReadOnlyAppNames(
+        string? glCacheRoot,
+        string? existingEnvValue = null,
+        string? preferredGameTag = null) =>
+        BuildNvidiaReadOnlyList(glCacheRoot, existingEnvValue, preferredGameTag).Names;
+
+    /// <summary>The read-only list, and the dictionary the driver goes by in each folder: the one of the first name in the list
+    /// that exists there (a folder without any is absent).</summary>
+    internal static (string Names, Dictionary<string, uint> ActiveDictIds) BuildNvidiaReadOnlyList(
         string? glCacheRoot,
         string? existingEnvValue = null,
         string? preferredGameTag = null)
@@ -5138,13 +5235,13 @@ public class ProtonRunner
             }
         }
 
-        string? leafDir = FindNewestNvidiaLeafDirectory(glCacheRoot);
+        var leafDirs = FindNvidiaLeafDirectories(glCacheRoot);
         var gamePartsByTag = new Dictionary<string, SortedSet<int>>(StringComparer.Ordinal);
         var gameBytesByTag = new Dictionary<string, long>(StringComparer.Ordinal);
         var plainParts = new SortedSet<int>();
         long plainBytes = 0;
 
-        if (!string.IsNullOrEmpty(leafDir) && Directory.Exists(leafDir))
+        foreach (var leafDir in leafDirs)
         {
             try
             {
@@ -5224,42 +5321,42 @@ public class ProtonRunner
         candidates.AddRange(extraTokens);
         candidates.Add("steam_shader_cache");
 
-        // Filter out any on-disk read-only cache whose Zstd dictionary ID conflicts with the highest-priority active dictionary
+        // A name goes only when its Zstd dictionary conflicts with the active one in every folder that has it with a known one
         var names = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        uint activeDictId = 0;
+        var activeDictIds = new Dictionary<string, uint>(StringComparer.Ordinal);
 
         foreach (var candidate in candidates)
         {
             if (string.IsNullOrWhiteSpace(candidate) || !seen.Add(candidate))
                 continue;
 
-            if (!string.IsNullOrEmpty(leafDir))
+            int known = 0, conflicts = 0;
+            foreach (var leafDir in leafDirs)
             {
                 string binPath = Path.Combine(leafDir, candidate + ".bin");
                 string tocPath = Path.Combine(leafDir, candidate + ".toc");
-                if (File.Exists(binPath) && File.Exists(tocPath) && new FileInfo(binPath).Length > 64)
-                {
-                    uint dictId = TryGetNvidiaCacheDictId(binPath, tocPath);
-                    if (dictId != 0)
-                    {
-                        if (activeDictId == 0)
-                        {
-                            activeDictId = dictId;
-                        }
-                        else if (dictId != activeDictId)
-                        {
-                            // Incompatible _NVDICT_ dictionary ID: exclude so libnvidia-glcore.so never rejects active cache!
-                            continue;
-                        }
-                    }
-                }
+                if (!File.Exists(binPath) || !File.Exists(tocPath) || new FileInfo(binPath).Length <= 64)
+                    continue;
+
+                uint dictId = TryGetNvidiaCacheDictId(binPath, tocPath);
+                if (dictId == 0)
+                    continue;
+
+                known++;
+                if (activeDictIds.TryAdd(leafDir, dictId))
+                    continue;
+                if (activeDictIds[leafDir] != dictId)
+                    conflicts++;
             }
+
+            if (known > 0 && conflicts == known)
+                continue;
 
             names.Add(candidate);
         }
 
-        return string.Join(';', names);
+        return (string.Join(';', names), activeDictIds);
     }
 
     /// <summary>
@@ -6965,7 +7062,7 @@ public class ProtonRunner
 
         return
             "import os, sys, struct, glob, shutil\n\n" +
-            $"# shaderless-glcache-merge-v7 max_gb={maxGb}\n" +
+            $"# shaderless-glcache-merge-v10 max_gb={maxGb}\n" +
             $"_MAX_PART_BYTES = {partLimit}\n" +
             "_shader_path = os.environ.get(\"STEAM_COMPAT_SHADER_PATH\", \"\")\n" +
             "_from_steam = bool(_shader_path)\n" +
@@ -7069,23 +7166,19 @@ public class ProtonRunner
             "    if len(seen_tags) == 1 and gn in (\"ubisoft connect\", \"ubisoft game launcher\", \"uplay\", \"epic games store\", \"ea app\", \"origin\", \"battle.net\"):\n" +
             "        return next(iter(seen_tags))\n" +
             "    return \"\"\n" +
-            "def _newest_leaf_dir(gl_root):\n" +
-            "    if not gl_root or not os.path.isdir(gl_root): return \"\"\n" +
-            "    best_dir = \"\"\n" +
-            "    best_mt = -1.0\n" +
+            "def _leaf_dirs(gl_root):\n" +
+            "    if not gl_root or not os.path.isdir(gl_root): return []\n" +
+            "    found = set()\n" +
             "    try:\n" +
             "        for bp in glob.glob(os.path.join(gl_root, \"**\", \"*.bin\"), recursive=True):\n" +
             "            try:\n" +
             "                if os.path.getsize(bp) <= 64 or not os.path.exists(bp[:-4] + \".toc\"): continue\n" +
-            "                mt = os.path.getmtime(bp)\n" +
-            "                if mt > best_mt:\n" +
-            "                    best_mt = mt\n" +
-            "                    best_dir = os.path.dirname(bp)\n" +
+            "                found.add(os.path.dirname(bp))\n" +
             "            except Exception:\n" +
             "                pass\n" +
             "    except Exception:\n" +
             "        pass\n" +
-            "    return best_dir\n" +
+            "    return sorted(found)\n" +
             "def _merge_nv_runtime_buckets(gl_root, game_tag=\"\"):\n" +
             "    try:\n" +
             "        if not os.path.isdir(gl_root): return\n" +
@@ -7115,24 +7208,26 @@ public class ProtonRunner
             "                        os.remove(rbin)\n" +
             "                        if os.path.exists(rtoc): os.remove(rtoc)\n" +
             "                except Exception: pass\n" +
-            "            hdr = None\n" +
-            "            for bp, tp, _ in valid_wb:\n" +
-            "                with open(tp, \"rb\") as f: h = f.read(32)\n" +
-            "                if len(h) == 32 and h[:4] in (b\"CDVN\", b\"NVDC\") and (os.path.getsize(tp) - 32) % 24 == 0:\n" +
-            "                    hdr = h; break\n" +
-            "            if hdr is None: continue\n" +
             "            game_tocs = sorted(\n" +
             "                [p for p in glob.glob(os.path.join(bdir, f\"shaderless_g{game_tag}_part*.toc\")) if _parse_game_part(os.path.basename(p))[0] == game_tag],\n" +
             "                key=lambda p: _parse_game_part(os.path.basename(p))[1]) if game_tag else []\n" +
             "            use_game_slots = bool(game_tocs)\n" +
-            "            target_dict = 0\n" +
-            "            keys = set()\n" +
             "            if use_game_slots:\n" +
             "                slot_tocs = list(game_tocs)\n" +
             "            else:\n" +
             "                slot_tocs = [mtoc] + sorted(\n" +
             "                    [p for p in glob.glob(os.path.join(bdir, \"shaderless_part*.toc\")) if _part_idx(os.path.basename(p)) > 0],\n" +
             "                    key=lambda p: _part_idx(os.path.basename(p)))\n" +
+            "            hdr = None\n" +
+            "            for tp in slot_tocs + [w[1] for w in valid_wb]:\n" +
+            "                bp = tp[:-4] + \".bin\"\n" +
+            "                if not os.path.exists(tp) or not os.path.exists(bp) or os.path.getsize(bp) <= 64: continue\n" +
+            "                with open(tp, \"rb\") as f: dt = f.read()\n" +
+            "                if _is_nvdc(dt):\n" +
+            "                    hdr = dt[:32]; break\n" +
+            "            if hdr is None: continue\n" +
+            "            target_dict = 0\n" +
+            "            keys = set()\n" +
             "            for rt in slot_tocs:\n" +
             "                rb = rt[:-4] + \".bin\"\n" +
             "                if os.path.exists(rt) and os.path.exists(rb) and os.path.getsize(rb) > 64:\n" +
@@ -7143,10 +7238,6 @@ public class ProtonRunner
             "                            if target_dict == 0:\n" +
             "                                target_dict = rdid\n" +
             "                            elif rdid != target_dict:\n" +
-            "                                for p in (rb, rt):\n" +
-            "                                    try:\n" +
-            "                                        if os.path.exists(p): os.remove(p)\n" +
-            "                                    except Exception: pass\n" +
             "                                continue\n" +
             "                        keys.update(dt[i:i+16] for i in range(32, len(dt), 24))\n" +
             "            if not use_game_slots and os.path.exists(rtoc) and os.path.exists(rbin) and os.path.getsize(rbin) > 64:\n" +
@@ -7160,12 +7251,7 @@ public class ProtonRunner
             "            for bp, tp, blen in valid_wb:\n" +
             "                wdid = _get_nv_dict_id(bp, tp)\n" +
             "                if target_dict == 0 and wdid: target_dict = wdid\n" +
-            "                if target_dict and wdid and wdid != target_dict:\n" +
-            "                    for p in (bp, tp):\n" +
-            "                        try:\n" +
-            "                            if os.path.exists(p): os.remove(p)\n" +
-            "                        except Exception: pass\n" +
-            "                    continue\n" +
+            "                if target_dict and wdid and wdid != target_dict: continue\n" +
             "                compat_wb.append((bp, tp, blen))\n" +
             "            if not compat_wb: continue\n" +
             "            def _slot_name(s):\n" +
@@ -7205,7 +7291,9 @@ public class ProtonRunner
             "                    if os.path.exists(db_path) and os.path.exists(dt_path) and os.path.getsize(db_path) >= 32:\n" +
             "                        elen = os.path.getsize(db_path)\n" +
             "                        with open(dt_path, \"rb\") as fh: ehdr = fh.read(32)\n" +
-            "                        if ehdr == hdr and (elen <= 32 or elen + rlen_rec <= _MAX_PART_BYTES):\n" +
+            "                        edid = _get_nv_dict_id(db_path, dt_path)\n" +
+            "                        other_dict = target_dict and edid and edid != target_dict\n" +
+            "                        if ehdr == hdr and not other_dict and (elen <= 32 or elen + rlen_rec <= _MAX_PART_BYTES):\n" +
             "                            db = open(db_path, \"ab\")\n" +
             "                            dt = open(dt_path, \"ab\")\n" +
             "                            dpos = db.tell()\n" +
@@ -7220,6 +7308,7 @@ public class ProtonRunner
             "                    dpos = 32\n" +
             "                    created_new = True\n" +
             "                    return\n" +
+            "            joined = []\n" +
             "            try:\n" +
             "                for bp, tp, blen in compat_wb:\n" +
             "                    with open(tp, \"rb\") as f: stoc = f.read()\n" +
@@ -7239,10 +7328,11 @@ public class ProtonRunner
             "                                    dt.write(k + struct.pack(\"<II\", dpos, plen))\n" +
             "                                    dpos += rlen_rec\n" +
             "                                    keys.add(k)\n" +
-            "                    os.remove(bp)\n" +
-            "                    os.remove(tp)\n" +
+            "                        joined += [bp, tp]\n" +
             "            finally:\n" +
             "                _close_slot()\n" +
+            "            for p in joined:\n" +
+            "                os.remove(p)\n" +
             "    except Exception:\n" +
             "        pass\n" +
             "def _build_ro_names(active_gl_root, gl_roots, existing_ro=\"\", game_tag=\"\"):\n" +
@@ -7253,16 +7343,16 @@ public class ProtonRunner
             "        if tok in (\"steamapp_merged_shader_cache\", \"steam_shader_cache\"): continue\n" +
             "        if _parse_game_part(tok)[0] is not None: continue\n" +
             "        extra.append(tok)\n" +
-            "    leaf_dir = _newest_leaf_dir(active_gl_root)\n" +
-            "    if not leaf_dir:\n" +
+            "    leaf_dirs = _leaf_dirs(active_gl_root)\n" +
+            "    if not leaf_dirs:\n" +
             "        for r in gl_roots:\n" +
-            "            leaf_dir = _newest_leaf_dir(r)\n" +
-            "            if leaf_dir: break\n" +
+            "            leaf_dirs = _leaf_dirs(r)\n" +
+            "            if leaf_dirs: break\n" +
             "    game_parts = {}\n" +
             "    game_bytes = {}\n" +
             "    plain_parts = set()\n" +
             "    plain_bytes = 0\n" +
-            "    if leaf_dir and os.path.isdir(leaf_dir):\n" +
+            "    for leaf_dir in leaf_dirs:\n" +
             "        try:\n" +
             "            mp = os.path.join(leaf_dir, \"steamapp_merged_shader_cache.bin\")\n" +
             "            if os.path.exists(mp) and os.path.exists(mp[:-4] + \".toc\"):\n" +
@@ -7298,20 +7388,20 @@ public class ProtonRunner
             "    cands.append(\"steam_shader_cache\")\n" +
             "    names = []\n" +
             "    seen = set()\n" +
-            "    active_dict = 0\n" +
+            "    active_dicts = {}\n" +
             "    for c in cands:\n" +
             "        if not c or c in seen: continue\n" +
             "        seen.add(c)\n" +
-            "        if leaf_dir:\n" +
+            "        known = conflicts = 0\n" +
+            "        for leaf_dir in leaf_dirs:\n" +
             "            bp = os.path.join(leaf_dir, c + \".bin\")\n" +
             "            tp = os.path.join(leaf_dir, c + \".toc\")\n" +
-            "            if os.path.exists(bp) and os.path.exists(tp) and os.path.getsize(bp) > 64:\n" +
-            "                did = _get_nv_dict_id(bp, tp)\n" +
-            "                if did:\n" +
-            "                    if active_dict == 0:\n" +
-            "                        active_dict = did\n" +
-            "                    elif did != active_dict:\n" +
-            "                        continue\n" +
+            "            if not (os.path.exists(bp) and os.path.exists(tp) and os.path.getsize(bp) > 64): continue\n" +
+            "            did = _get_nv_dict_id(bp, tp)\n" +
+            "            if not did: continue\n" +
+            "            known += 1\n" +
+            "            if active_dicts.setdefault(leaf_dir, did) != did: conflicts += 1\n" +
+            "        if known and conflicts == known: continue\n" +
             "        names.append(c)\n" +
             "    return \";\".join(names)\n" +
             "_env_gl_base = os.environ.get(\"__GL_SHADER_DISK_CACHE_PATH\", \"\")\n" +
@@ -7367,7 +7457,7 @@ public class ProtonRunner
     public static void RefreshInstalledProtonShaderCacheSettings(AppSettings? settings = null) =>
         EnsureProtonLocalShaderCacheSetting(string.Empty, null, settings);
 
-    static string ShaderCacheHookTag(AppSettings settings) => $"shaderless-glcache-merge-v7 max_gb={settings.EffectiveMaxCacheSizeGb}";
+    static string ShaderCacheHookTag(AppSettings settings) => $"shaderless-glcache-merge-v10 max_gb={settings.EffectiveMaxCacheSizeGb}";
 
     /// <summary>Makes sure the Proton the game runs with has the current user_settings.py, which is what makes the driver read
     /// the <c>shaderless_partN</c> files (6.8, item 5). Returns why it can't be relied on, or null.</summary>

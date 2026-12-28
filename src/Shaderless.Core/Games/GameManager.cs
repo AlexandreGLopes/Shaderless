@@ -290,6 +290,7 @@ public class GameManager
                             rec.CompiledAt)
                             ?? RecorderManager.GetWarmedStampMismatchReason(g.Id, currentDriverVersion, currentProton)
                             ?? ProtonRunner.GetRuntimeCacheStampMismatchReason(g, compiledCachePath: compiledPath)
+                            ?? ProtonRunner.GetGameCacheDictionaryMismatchReason(g, compiledPath)
                             ?? (driverBackend.Vendor == GpuVendor.Nvidia && ProtonRunner.IsNvidiaCacheTruncated(g, compiledCachePath: compiledPath) ? "cache truncated" : null);
 
                         state = staleReason != null ? CacheState.Outdated : CacheState.Cached;
@@ -313,6 +314,7 @@ public class GameManager
                     {
                         staleReason = RecorderManager.GetWarmedStampMismatchReason(g.Id, currentDriverVersion, currentProton)
                                    ?? ProtonRunner.GetRuntimeCacheStampMismatchReason(g, compiledCachePath: compiledPath)
+                                   ?? ProtonRunner.GetGameCacheDictionaryMismatchReason(g, compiledPath)
                                    ?? (driverBackend.Vendor == GpuVendor.Nvidia && ProtonRunner.IsNvidiaCacheTruncated(g, compiledCachePath: compiledPath) ? "cache truncated" : null);
                         state = staleReason != null ? CacheState.Outdated : CacheState.Cached;
                         compiledCount = g.TotalShadersEstimated;

@@ -2751,9 +2751,11 @@ print(json.dumps({
                 "steamapp_merged_shader_cache;shaderless_part1;shaderless_part2",
                 doc.RootElement.GetProperty("ro_names").GetString());
 
-            // Orphaned mismatched shaderless_part5 AND mismatched bucket0 must be removed, while compatible key (80,800) merged cleanly!
-            Assert.IsFalse(File.Exists(Path.Combine(curDriverLeaf, "shaderless_part5.bin")), "Mismatched-dict shaderless_part5 must be purged during merge.");
-            Assert.IsFalse(File.Exists(Path.Combine(curDriverLeaf, "steamapp_shader_cache0.bin")));
+            // Mismatched shaderless_part5 AND bucket0 are valid caches and stay as they are, while compatible key (80,800) merged cleanly!
+            CollectionAssert.AreEqual(p5OrphanBin, File.ReadAllBytes(Path.Combine(curDriverLeaf, "shaderless_part5.bin")), "Mismatched-dict shaderless_part5 must be kept.");
+            CollectionAssert.AreEqual(p5OrphanToc, File.ReadAllBytes(Path.Combine(curDriverLeaf, "shaderless_part5.toc")));
+            CollectionAssert.AreEqual(badWbBin, File.ReadAllBytes(Path.Combine(curDriverLeaf, "steamapp_shader_cache0.bin")));
+            CollectionAssert.AreEqual(badWbToc, File.ReadAllBytes(Path.Combine(curDriverLeaf, "steamapp_shader_cache0.toc")));
             Assert.IsFalse(File.Exists(Path.Combine(curDriverLeaf, "steamapp_shader_cache1.bin")));
 
             var mergedKeys = ReadTocKeys(Path.Combine(curDriverLeaf, "steamapp_merged_shader_cache.toc"));

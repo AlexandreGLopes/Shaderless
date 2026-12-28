@@ -175,10 +175,12 @@ public class ShaderCompilerCoordinator
             (string.Equals(game.StaleReason, "driver updated", StringComparison.Ordinal) ||
              string.Equals(game.StaleReason, "Proton updated", StringComparison.Ordinal) ||
              string.Equals(game.StaleReason, "launch options changed", StringComparison.Ordinal) ||
-             string.Equals(game.StaleReason, "cache truncated", StringComparison.Ordinal))
+             string.Equals(game.StaleReason, "cache truncated", StringComparison.Ordinal) ||
+             string.Equals(game.StaleReason, "game cache dictionary changed", StringComparison.Ordinal))
                 ? game.StaleReason
                 : (RecorderManager.GetWarmedStampMismatchReason(game.Id, currentDriverVersion, currentProtonStamp)
                    ?? ProtonRunner.GetRuntimeCacheStampMismatchReason(game, compiledCachePath: compiledPath)
+                   ?? ProtonRunner.GetGameCacheDictionaryMismatchReason(game, compiledPath)
                    ?? (cacheTruncated ? "cache truncated" : null));
 
         bool runtimeStale = runtimeRebuildReason != null;

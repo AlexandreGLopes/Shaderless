@@ -9,7 +9,7 @@ namespace Shaderless.Tests;
 
 /// <summary>Section 6.8 of docs/offline-eac-session.md, with synthetic NVDC pairs (header, _NVDICT_, records with any payload).</summary>
 [TestClass]
-public class NvdcCacheTests
+public partial class NvdcCacheTests
 {
     const string AppId = "1234567", Leaf = "aa11/bb22", OtherLeaf = "cc33/dd44";
     static readonly byte[] Header = Head("CDVN"), OtherHeader = Head("NVDC");
@@ -133,16 +133,16 @@ public class NvdcCacheTests
     }
 
     /// <summary>The game: Steam's file {1,2,3}, its merged cache {3,4} and part 2 {8}, another leaf {100,101}. Compiled: merged {3,4,5,6}
-    /// and part1 {6,7} with another dictionary, and a leaf of its own {200}.</summary>
-    void Arrange(byte[]? compiledHeader = null)
+    /// and part1 {6,7} (the game's dictionary unless <paramref name="compiledDict"/> says otherwise), and a leaf of its own {200}.</summary>
+    void Arrange(byte[]? compiledHeader = null, uint compiledDict = 0x22)
     {
         WritePair(GameLeaf(), "steam_shader_cache", Header, 0x11, 1, 2, 3);
         WritePair(GameLeaf(), "steamapp_merged_shader_cache", Header, 0x22, 3, 4);
         WritePair(GameLeaf(), "shaderless_part2", Header, 0x22, 8);
         WritePair(GameLeaf(OtherLeaf), "steamapp_merged_shader_cache", Header, 0x22, 100, 101);
-        WritePair(CompiledLeaf(), "steamapp_merged_shader_cache", compiledHeader ?? Header, 0x33, 3, 4, 5, 6);
-        WritePair(CompiledLeaf(), "shaderless_part1", compiledHeader ?? Header, 0x33, 6, 7);
-        WritePair(CompiledLeaf("ee55/ff66"), "steamapp_merged_shader_cache", compiledHeader ?? Header, 0x33, 200);
+        WritePair(CompiledLeaf(), "steamapp_merged_shader_cache", compiledHeader ?? Header, compiledDict, 3, 4, 5, 6);
+        WritePair(CompiledLeaf(), "shaderless_part1", compiledHeader ?? Header, compiledDict, 6, 7);
+        WritePair(CompiledLeaf("ee55/ff66"), "steamapp_merged_shader_cache", compiledHeader ?? Header, compiledDict, 200);
     }
 
     Dictionary<string, string> Snapshot() => !Directory.Exists(Cache) ? [] :
@@ -215,7 +215,7 @@ public class NvdcCacheTests
 
         var part = Ids(GameLeaf())["shaderless_part3"];
         CollectionAssert.AreEquivalent(new[] { 5, 6, 7 }, part);
-        Assert.AreEqual(0x33u, DictOf(Path.Combine(GameLeaf(), "shaderless_part3.toc")), "the dictionary of the compiled file, not the game's 0x22");
+        Assert.AreEqual(0x22u, DictOf(Path.Combine(GameLeaf(), "shaderless_part3.toc")), "the part carries its own dictionary record");
         CollectionAssert.AreEqual(Header, File.ReadAllBytes(Path.Combine(GameLeaf(), "shaderless_part3.toc"))[..32]);
         CollectionAssert.AreEqual(Header, File.ReadAllBytes(Path.Combine(GameLeaf(), "shaderless_part3.bin"))[..32]);
         Assert.IsTrue(new NvdcCacheTestsReader(GameLeaf()).PayloadsMatch("shaderless_part3", 5, 6, 7));
@@ -240,7 +240,7 @@ public class NvdcCacheTests
     public void Add_RespectsThePartLimit_BySplittingIntoMoreParts()
     {
         Arrange();
-        WritePair(CompiledLeaf(), "shaderless_part1", Header, 0x33, Enumerable.Range(300, 40).ToArray());
+        WritePair(CompiledLeaf(), "shaderless_part1", Header, 0x22, Enumerable.Range(300, 40).ToArray());
         const long limit = 600;
         var result = CompiledCache.Add(_game, Options(maxPart: limit));
         Assert.AreEqual(CacheApplyStatus.Done, result.Status, result.Message);
@@ -249,7 +249,7 @@ public class NvdcCacheTests
         foreach (var part in parts)
         {
             Assert.IsLessThanOrEqualTo(limit, new FileInfo(part).Length, part);
-            Assert.AreEqual(0x33u, DictOf(Path.ChangeExtension(part, ".toc")), part);
+            Assert.AreEqual(0x22u, DictOf(Path.ChangeExtension(part, ".toc")), part);
         }
         var all = Ids(GameLeaf()).Where(p => p.Key.StartsWith("shaderless_part") && p.Key != "shaderless_part2").SelectMany(p => p.Value).Order().ToList();
         CollectionAssert.AreEqual(new[] { 5, 6 }.Concat(Enumerable.Range(300, 40)).Order().ToList(), all.Distinct().Order().ToList());
@@ -269,10 +269,25 @@ public class NvdcCacheTests
     }
 
     [TestMethod]
-    public void Add_AcceptsADifferentDictionary()
+    public void Add_RefusesAnotherDictionaryThanTheGames_InEveryFolderOrNone()
     {
-        Arrange();   // 0x33 against the game's 0x22 and 0x11
-        Assert.AreEqual(CacheApplyStatus.Done, CompiledCache.Add(_game, Options()).Status);
+        Arrange(compiledDict: 0x33);   // against the game's 0x22; ee55/ff66 has no game cache and would be accepted alone
+        var before = Snapshot();
+        var result = CompiledCache.Add(_game, Options());
+        Assert.AreEqual(CacheApplyStatus.Refused, result.Status, result.Message);
+        StringAssert.Contains(result.Message, "Compile again");
+        AssertCache(before);
+        Assert.AreEqual(0, Backups());
+    }
+
+    [TestMethod]
+    public void Add_AcceptsAnyDictionary_InAFolderWithoutGameCache()
+    {
+        WritePair(GameLeaf(), "steamapp_merged_shader_cache", Header, 0x22, 1);
+        WritePair(CompiledLeaf(OtherLeaf), "steamapp_merged_shader_cache", Header, 0x33, 2);
+        var result = CompiledCache.Add(_game, Options());
+        Assert.AreEqual(CacheApplyStatus.Done, result.Status, result.Message);
+        Assert.AreEqual(0x33u, DictOf(Path.Combine(GameLeaf(OtherLeaf), "shaderless_part1.toc")));
     }
 
     [TestMethod]

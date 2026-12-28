@@ -2136,7 +2136,9 @@ public static class UiAssets
           ? 'Legacy single-file NVIDIA cache hit NVIDIA\'s ~2 GB limit. Click Re-Compile once to split into multi-part cache files.'
           : (g.staleReason === 'launch options changed'
               ? 'Shader-affecting launch options (such as VKD3D/DXVK compiler flags or Low-Latency mode) changed since your last compile.'
-              : '');
+              : (g.staleReason === 'game cache dictionary changed'
+                  ? 'The game\'s own NVIDIA cache uses a different compression dictionary than your last compile. Click Re-Compile to rebuild it so the driver can read both.'
+                  : ''));
         const isManualSource = g.source === 4 || g.source === 'Manual' || g.source === 3 || g.source === 'Bottles';
         const sourceBadge = g.source === 0 || g.source === 'Steam'
           ? 'badge-steam'
